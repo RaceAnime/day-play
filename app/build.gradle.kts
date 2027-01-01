@@ -1,8 +1,23 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
 }
+
+val keystoreProps = Properties().apply {
+    val kp = rootProject.file("keystore.properties")
+    if (kp.isFile) kp.inputStream().use { load(it) }
+}
+val localProps = Properties().apply {
+    val lp = rootProject.file("local.properties")
+    if (lp.isFile) lp.inputStream().use { load(it) }
+}
+fun signingProp(envKey: String, propKey: String, localKey: String = "signing.$propKey"): String? =
+    System.getenv(envKey)?.takeIf { it.isNotBlank() }
+        ?: keystoreProps.getProperty(propKey)?.takeIf { it.isNotBlank() }
+        ?: localProps.getProperty(localKey)?.takeIf { it.isNotBlank() }
 
 android {
     namespace = "com.raceanime.dayplay"
@@ -14,8 +29,8 @@ android {
         applicationId = "com.raceanime.dayplay"
         minSdk = 26
         targetSdk = 36
-        versionCode = (System.getenv("VERSION_CODE")?.toIntOrNull()) ?: 101
-        versionName = (System.getenv("VERSION_NAME")?.takeIf { it.isNotBlank() }) ?: "1.0.1"
+        versionCode = (System.getenv("VERSION_CODE")?.toIntOrNull()) ?: 102
+        versionName = (System.getenv("VERSION_NAME")?.takeIf { it.isNotBlank() }) ?: "1.0.2"
 
         val gitSha = System.getenv("GIT_SHA") ?: "dev"
         buildConfigField("String", "GIT_SHA", "\"$gitSha\"")
@@ -34,14 +49,28 @@ android {
     }
 
     signingConfigs {
-        val storePath = System.getenv("KEYSTORE_FILE")
-        if (!storePath.isNullOrBlank() && file(storePath).isFile) {
+        val storePath = signingProp("KEYSTORE_FILE", "storeFile")
+        val storePwd = signingProp("KEYSTORE_PASSWORD", "storePassword")
+        val alias = signingProp("KEY_ALIAS", "keyAlias")
+        val keyPwd = signingProp("KEY_PASSWORD", "keyPassword")
+        if (!storePath.isNullOrBlank() && file(storePath).isFile &&
+            !storePwd.isNullOrBlank() && !alias.isNullOrBlank() && !keyPwd.isNullOrBlank()
+        ) {
             create("release") {
                 storeFile = file(storePath)
-                storePassword = System.getenv("KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("KEY_ALIAS")
-                keyPassword = System.getenv("KEY_PASSWORD")
+                storePassword = storePwd
+                keyAlias = alias
+                keyPassword = keyPwd
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
             }
+        } else {
+            logger.warn(
+                "Day Play: No static signing keystore configured (set KEYSTORE_FILE/KEYSTORE_PASSWORD/" +
+                    "KEY_ALIAS/KEY_PASSWORD env vars, keystore.properties, or local.properties). " +
+                    "Falling back to debug signing — builds may NOT update in-place across machines or CI runs.",
+            )
         }
     }
 
@@ -57,6 +86,7 @@ android {
         }
         debug {
             applicationIdSuffix = ".debug"
+            signingConfigs.findByName("release")?.let { signingConfig = it }
         }
     }
 

@@ -89,7 +89,9 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -229,14 +231,22 @@ fun VideoSearchScreen(
     onOpenChannel: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val settings by app.store.settings.collectAsState()
     val showShorts = (settings["video.show_shorts"] ?: "false").toBooleanStrictOrNull() ?: false
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
 
+    fun dismissKeyboard() {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+    }
+
     fun doSearch() {
         if (query.isBlank()) return
+        dismissKeyboard()
         scope.launch {
             loading = true
             results = app.videoProvider.searchVideos(query.trim(), showShorts)
@@ -274,8 +284,16 @@ fun VideoSearchScreen(
         items(results, key = { it.id }) { v ->
             VideoCard(
                 item = v,
-                onClick = { app.videoPlayerController.openVideo(v) },
-                onChannelClick = { if (v.channelId.isNotBlank()) onOpenChannel(v.channelId) },
+                onClick = {
+                    dismissKeyboard()
+                    app.videoPlayerController.openVideo(v)
+                },
+                onChannelClick = {
+                    if (v.channelId.isNotBlank()) {
+                        dismissKeyboard()
+                        onOpenChannel(v.channelId)
+                    }
+                },
             )
         }
     }
@@ -486,9 +504,16 @@ fun VideoPlayerScreen(
     onOpenChannel: (String) -> Unit,
 ) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val haptics = LocalHapticFeedback.current
     val state by app.videoPlayerController.state.collectAsState()
     val video = state.currentVideo ?: return
+
+    LaunchedEffect(video.id) {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+    }
 
     var showQualitySheet by remember { mutableStateOf(false) }
     var showCaptionSheet by remember { mutableStateOf(false) }

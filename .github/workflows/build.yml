@@ -47,6 +47,9 @@ jobs:
           if [[ -n "${KEYSTORE_BASE64:-}" ]]; then
             echo "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$RUNNER_TEMP/dayplay-release.jks"
             echo "KEYSTORE_FILE=$RUNNER_TEMP/dayplay-release.jks" >> "$GITHUB_ENV"
+            echo "Static signing keystore loaded from GitHub Secrets."
+          else
+            echo "::warning::KEYSTORE_BASE64 secret is not configured — APK will be signed with an ephemeral runner debug key!"
           fi
 
       - name: Assemble release APK (R8 + resource shrinking)
@@ -58,10 +61,13 @@ jobs:
         run: |
           ./gradlew :app:assembleRelease --no-daemon --stacktrace
 
-      - name: Collect & checksum APK
+      - name: Verify APK signing certificate & checksum
+        shell: bash
         run: |
+          set -euo pipefail
           mkdir -p dist
           cp app/build/outputs/apk/release/app-release.apk dist/DayPlay-universal.apk
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs dist/DayPlay-universal.apk
           (cd dist && sha256sum DayPlay-universal.apk > SHA256SUMS.txt)
           ls -lh dist/
 

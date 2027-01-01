@@ -37,5 +37,19 @@ Day Play unifies built-in audio sources, local music, self-hosted media servers,
 - Third-party extensions that rely on custom native downloaders/FFmpeg binaries fall back to Day Play's built-in Media3/OkHttp downloader when a direct stream URL is available.
 - Song recognition (`Shazam`) provides the hook and fingerprint/API integration point; full acoustic matching requires user-configured API endpoint credentials.
 
+## Static Signing & In-Place Updates
+Day Play reads a persistent signing keystore from environment variables (`KEYSTORE_FILE`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`), `keystore.properties` (see `keystore.properties.example`), or `local.properties` (`signing.storeFile`, etc.).
+
+Never commit `*.jks`, `*.keystore`, `*.p12`, or `keystore.properties` to git. For GitHub Actions releases, encode your keystore and add these four repository secrets under **Settings → Secrets and variables → Actions**:
+```bash
+base64 -w0 dayplay-release.jks
+```
+- `KEYSTORE_BASE64` — base64-encoded `.jks` keystore
+- `KEYSTORE_PASSWORD` — keystore password
+- `KEY_ALIAS` — key alias (e.g. `dayplay`)
+- `KEY_PASSWORD` — key password
+
+Every CI build verifies and prints the signing certificate SHA-256 fingerprint via `apksigner verify --print-certs`. Keep `applicationId` locked to `com.raceanime.dayplay` and bump `versionCode` for each release so APKs always update in place without uninstalling.
+
 ## License
 GPL-3.0 — see [LICENSE](LICENSE) and [CREDITS.md](CREDITS.md).

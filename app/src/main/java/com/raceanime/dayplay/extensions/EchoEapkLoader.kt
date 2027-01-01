@@ -3,6 +3,7 @@ package com.raceanime.dayplay.extensions
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.system.Os
 import com.raceanime.dayplay.core.model.Album
 import com.raceanime.dayplay.core.model.Artist
 import com.raceanime.dayplay.core.model.AuthKind
@@ -66,6 +67,44 @@ import java.util.zip.ZipFile
 
 class EchoEapkLoader(private val context: Context) {
 
+    companion object {
+        private const val MODE_READ_ONLY = 0b100_100_100 // 0444
+        private const val MODE_READ_EXEC = 0b101_101_101 // 0555
+
+        /**
+         * Android 14+ (API 34+) rejects dynamic code loading (`DexClassLoader` / `PathClassLoader`)
+         * on writable files. Enforce read-only via both `File.setReadOnly()` and POSIX `chmod 0444`.
+         */
+        fun ensureReadOnlyDex(file: File) {
+            if (!file.exists()) return
+            runCatching { file.setReadOnly() }
+            runCatching { Os.chmod(file.absolutePath, MODE_READ_ONLY) }
+        }
+
+        /**
+         * Deletes an existing file safely even if it was previously marked read-only.
+         */
+        fun deleteSafely(file: File): Boolean {
+            if (!file.exists()) return true
+            runCatching { file.setWritable(true) }
+            return runCatching { file.delete() }.getOrDefault(false)
+        }
+
+        /**
+         * Atomically replaces `target` with `tempFile`, ensuring `tempFile` is read-only before
+         * moving and removing any prior read-only `target` first.
+         */
+        fun replaceWithReadOnlyFile(tempFile: File, target: File) {
+            ensureReadOnlyDex(tempFile)
+            if (target.exists()) deleteSafely(target)
+            if (!tempFile.renameTo(target)) {
+                tempFile.copyTo(target, overwrite = true)
+                deleteSafely(tempFile)
+            }
+            ensureReadOnlyDex(target)
+        }
+    }
+
     fun parseManifest(file: File): InstalledExtension {
         @Suppress("DEPRECATION")
         val flags = PackageManager.GET_META_DATA or PackageManager.GET_CONFIGURATIONS
@@ -79,7 +118,7 @@ class EchoEapkLoader(private val context: Context) {
             id = meta.getString("id")?.takeIf { it.isNotBlank() } ?: info.packageName,
             packageId = info.packageName,
             name = meta.getString("name") ?: info.packageName,
-            version = meta.getString("version") ?: info.versionName ?: "1.0.0",
+            version = (meta.getString("version") ?: info.versionName ?: "1.0.0").trim().trimStart('v', 'V').ifBlank { "1.0.0" },
             format = ExtensionFormat.EAPK,
             filePath = file.absolutePath,
             description = meta.getString("description").orEmpty(),
@@ -95,6 +134,14 @@ class EchoEapkLoader(private val context: Context) {
         withContext(Dispatchers.IO) {
             runCatching {
                 val apkFile = File(installed.filePath)
+                if (!apkFile.exists()) error("Extension archive not found: ${apkFile.name}")
+                // Always enforce read-only before DexClassLoader so existing files on disk
+                // (e.g. downloaded under earlier builds) load cleanly on Android 14+ (API 34+).
+                if (apkFile.canWrite()) {
+                    ensureReadOnlyDex(apkFile)
+                } else {
+                    runCatching { Os.chmod(apkFile.absolutePath, MODE_READ_ONLY) }
+                }
                 @Suppress("DEPRECATION")
                 val info = context.packageManager.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_META_DATA)
                     ?: error("Failed to parse ${apkFile.name}")
@@ -103,6 +150,13 @@ class EchoEapkLoader(private val context: Context) {
                     ?: error("Missing 'class' meta-data")
                 val libDir = extractNativeLibs(apkFile, installed.id)
                 val optDir = File(context.codeCacheDir, "eapk_opt_${installed.id}").apply { mkdirs() }
+                // Ensure any extracted secondary .dex/.jar files in libDir/ext dir are read-only too.
+                libDir.listFiles()?.forEach { child ->
+                    when {
+                        child.name.endsWith(".dex", true) || child.name.endsWith(".jar", true) -> ensureReadOnlyDex(child)
+                        child.name.endsWith(".so", true) -> runCatching { Os.chmod(child.absolutePath, MODE_READ_EXEC) }
+                    }
+                }
                 val loader = DexClassLoader(
                     apkFile.absolutePath,
                     optDir.absolutePath,
@@ -122,11 +176,20 @@ class EchoEapkLoader(private val context: Context) {
         runCatching {
             ZipFile(apkFile).use { zip ->
                 zip.entries().asSequence()
-                    .filter { it.name.startsWith("lib/$abi/") && it.name.endsWith(".so") }
+                    .filter {
+                        (it.name.startsWith("lib/$abi/") && it.name.endsWith(".so")) ||
+                            it.name.endsWith(".jar")
+                    }
                     .forEach { entry ->
                         val target = File(outDir, entry.name.substringAfterLast('/'))
+                        if (target.exists()) deleteSafely(target)
                         zip.getInputStream(entry).use { input ->
                             FileOutputStream(target).use { output -> input.copyTo(output) }
+                        }
+                        if (target.name.endsWith(".jar", true)) {
+                            ensureReadOnlyDex(target)
+                        } else {
+                            runCatching { Os.chmod(target.absolutePath, MODE_READ_EXEC) }
                         }
                     }
             }

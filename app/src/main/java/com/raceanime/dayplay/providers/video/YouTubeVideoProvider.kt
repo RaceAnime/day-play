@@ -18,12 +18,10 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
@@ -174,6 +172,7 @@ class YouTubeVideoProvider(
         )
         var playerRoot: JsonObject? = null
         var chosenUa = webUa
+        var lastPlayabilityReason: String? = null
         for ((name, ver, ua) in clients) {
             val payload = buildJsonObject {
                 putJsonObject("context") {
@@ -189,52 +188,92 @@ class YouTubeVideoProvider(
                 put("racyCheckOk", true)
             }
             val resp = post("https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false", payload, userAgent = ua)
-            if (resp?.get("streamingData") != null) {
+            val ps = resp?.get("playabilityStatus").asObj()
+            val status = ps?.str("status")
+            val reason = ps?.str("reason")
+                ?: ps?.get("messages")?.asArr()?.firstOrNull()?.runsText()?.takeIf { it.isNotBlank() }
+                ?: ps?.get("errorScreen")?.asObj()?.get("playerErrorMessageRenderer")?.asObj()?.get("reason")?.runsText()?.takeIf { it.isNotBlank() }
+            if (!status.isNullOrBlank() && status != "OK") {
+                lastPlayabilityReason = listOfNotNull(status, reason).joinToString(": ")
+            }
+            if (resp?.get("streamingData").asObj() != null) {
                 playerRoot = resp
                 chosenUa = ua
                 break
             }
         }
 
-        val streaming = playerRoot?.get("streamingData")?.jsonObject
-        val adaptive = (streaming?.get("adaptiveFormats") as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+        val streaming = playerRoot?.get("streamingData").asObj()
+            ?: error(
+                "No streamingData returned for video '${item.id}'" +
+                    (lastPlayabilityReason?.let { " ($it)" } ?: " — video may be restricted or unavailable."),
+            )
+        val playabilityReasonSuffix = playerRoot?.get("playabilityStatus").asObj()?.let { ps ->
+            val st = ps.str("status")
+            val rsn = ps.str("reason")
+            if (!st.isNullOrBlank() && st != "OK") " [playabilityStatus: $st${rsn?.let { ": $it" }.orEmpty()}]" else ""
+        }.orEmpty()
+
+        val adaptive = runCatching {
+            streaming["adaptiveFormats"].asArr().orEmpty().mapNotNull { it.asObj() }
+        }.getOrElse { e ->
+            error("Failed reading streamingData.adaptiveFormats: ${e.message}$playabilityReasonSuffix")
+        }
+        val muxedFormats = runCatching {
+            streaming["formats"].asArr().orEmpty().mapNotNull { it.asObj() }
+        }.getOrDefault(emptyList())
+        val allFormats = if (adaptive.isNotEmpty()) adaptive else muxedFormats
 
         // Video quality ladder up to 4K 2160p60 (deduped by height+fps, preferring highest bitrate)
-        val qualities = adaptive
-            .filter { it.str("mimeType")?.startsWith("video/") == true && it.str("url") != null }
-            .mapNotNull { f ->
-                val height = f.int("height") ?: return@mapNotNull null
+        val qualities = runCatching {
+            allFormats.mapIndexedNotNull { idx, f ->
+                val mime = f.str("mimeType") ?: return@mapIndexedNotNull null
+                if (!mime.startsWith("video/")) return@mapIndexedNotNull null
+                val height = f.int("height") ?: return@mapIndexedNotNull null
                 val fps = f.int("fps") ?: 30
-                val url = f.str("url") ?: return@mapNotNull null
+                val url = f.str("url") ?: return@mapIndexedNotNull null
+                val colorInfoText = f["colorInfo"]?.let { el ->
+                    when (el) {
+                        is JsonObject -> el.values.mapNotNull { it.asPrim()?.contentOrNull }.joinToString(" ")
+                        is JsonPrimitive -> el.contentOrNull.orEmpty()
+                        else -> ""
+                    }
+                }.orEmpty()
                 val label = buildString {
                     append("${height}p")
                     if (fps >= 50) append(fps)
-                    if (f.str("colorInfo")?.contains("BT2020") == true) append(" HDR")
+                    if (colorInfoText.contains("BT2020", ignoreCase = true)) append(" HDR")
                 }
+                val bitrate = runCatching { f.long("bitrate") ?: 0L }.getOrDefault(0L)
                 VideoQualityOption(
-                    id = "${height}_${fps}_${f.int("itag") ?: 0}",
+                    id = "${height}_${fps}_${f.int("itag") ?: idx}",
                     label = label,
                     height = height,
                     fps = fps,
                     url = url,
-                    mimeType = f.str("mimeType")?.substringBefore(';').orEmpty().ifBlank { "video/mp4" },
-                    bitrateBps = f["bitrate"]?.jsonPrimitive?.longOrNull ?: 0L,
+                    mimeType = mime.substringBefore(';').ifBlank { "video/mp4" },
+                    bitrateBps = bitrate,
                 )
             }
-            .sortedWith(compareByDescending<VideoQualityOption> { it.height }.thenByDescending { it.fps }.thenByDescending { it.bitrateBps })
-            .distinctBy { "${it.height}_${it.fps}" }
+                .sortedWith(compareByDescending<VideoQualityOption> { it.height }.thenByDescending { it.fps }.thenByDescending { it.bitrateBps })
+                .distinctBy { "${it.height}_${it.fps}" }
+        }.getOrElse { e ->
+            error("Failed parsing streamingData.adaptiveFormats (video qualities): ${e.message}$playabilityReasonSuffix")
+        }
 
         // Separate audio tracks (preserving original vs dubbed)
-        val audioTracks = adaptive
-            .filter { it.str("mimeType")?.startsWith("audio/") == true && it.str("url") != null }
-            .mapNotNull { f ->
+        val audioTracks = runCatching {
+            allFormats.mapNotNull { f ->
+                val mime = f.str("mimeType") ?: return@mapNotNull null
+                if (!mime.startsWith("audio/") && !mime.contains("mp4a") && !mime.contains("opus")) return@mapNotNull null
                 val url = f.str("url") ?: return@mapNotNull null
-                val at = f["audioTrack"]?.jsonObject
+                val at = f["audioTrack"].asObj()
                 val displayName = at?.str("displayName") ?: "Audio"
                 val lang = at?.str("id")?.substringBefore('.') ?: "und"
-                val isOrig = displayName.contains("original", true) || at?.get("audioIsDefault")?.jsonPrimitive?.contentOrNull == "true"
+                val isOrig = displayName.contains("original", true) || at?.bool("audioIsDefault") == true
                 val isDub = displayName.contains("dub", true) || (!isOrig && at != null)
-                val kbps = ((f["bitrate"]?.jsonPrimitive?.longOrNull ?: 0L) / 1000L).toInt()
+                val bitrate = f.long("bitrate") ?: 0L
+                val kbps = (bitrate / 1000L).toInt()
                 VideoAudioTrack(
                     id = f.int("itag")?.toString() ?: url.hashCode().toString(),
                     label = "$displayName (${kbps} kbps)",
@@ -242,53 +281,77 @@ class YouTubeVideoProvider(
                     isOriginal = isOrig,
                     isDubbed = isDub,
                     url = url,
-                    mimeType = f.str("mimeType")?.substringBefore(';').orEmpty().ifBlank { "audio/mp4" },
-                    bitrateBps = f["bitrate"]?.jsonPrimitive?.longOrNull ?: 0L,
+                    mimeType = mime.substringBefore(';').ifBlank { "audio/mp4" },
+                    bitrateBps = bitrate,
                 )
             }
-            .sortedWith(compareByDescending<VideoAudioTrack> { it.isOriginal }.thenByDescending { it.bitrateBps })
-
-        // Captions (CC) that work signed out
-        val captions = (playerRoot?.get("captions")?.jsonObject
-            ?.get("playerCaptionsTracklistRenderer")?.jsonObject
-            ?.get("captionTracks") as? JsonArray).orEmpty().mapNotNull { el ->
-            val o = el as? JsonObject ?: return@mapNotNull null
-            val url = o.str("baseUrl") ?: return@mapNotNull null
-            val lang = o.str("languageCode") ?: "en"
-            val label = o["name"]?.runsText()?.ifBlank { lang } ?: lang
-            VideoCaptionTrack(
-                id = o.str("vssId") ?: lang,
-                label = label,
-                languageCode = lang,
-                url = if (url.contains("fmt=")) url else "$url&fmt=json3",
-                isAutoGenerated = o.str("kind") == "asr",
-            )
+                .sortedWith(compareByDescending<VideoAudioTrack> { it.isOriginal }.thenByDescending { it.bitrateBps })
+        }.getOrElse { e ->
+            error("Failed parsing streamingData.adaptiveFormats (audio tracks): ${e.message}$playabilityReasonSuffix")
         }
 
-        // Storyboard spec
-        val storyboard = playerRoot?.get("storyboards")?.jsonObject
-            ?.get("playerStoryboardSpecRenderer")?.jsonObject?.str("spec")
-            ?.let { parseStoryboardSpec(it) }
+        val hls = streaming.str("hlsManifestUrl")
 
-        val hls = streaming?.str("hlsManifestUrl")
+        // Ensure we have at least one playable source before optional metadata parsing
+        if (qualities.isEmpty() && hls.isNullOrBlank()) {
+            error("No playable video formats or HLS manifest returned$playabilityReasonSuffix")
+        }
 
-        // Next endpoint for related videos, chapters & live chat continuation
-        val nextBody = buildJsonObject {
-            putWebContext()
-            put("videoId", item.id)
-        }
-        val nextRoot = post("https://www.youtube.com/youtubei/v1/next?prettyPrint=false", nextBody)
-        val related = nextRoot?.let { extractVideoRenderers(it) }.orEmpty().filterNot { it.id == item.id }.take(20)
-        val chapters = nextRoot?.let { extractChapters(it) }.orEmpty()
-        val liveChatCont = nextRoot?.let {
-            findObjects(it, "liveChatRenderer").firstOrNull()?.get("continuations")?.jsonArray
-                ?.firstOrNull()?.jsonObject?.get("reloadContinuationData")?.jsonObject?.str("continuation")
-        }
+        // Optional fields isolated in runCatching so a schema change NEVER aborts playback!
+        val captions = runCatching {
+            playerRoot["captions"].asObj()
+                ?.get("playerCaptionsTracklistRenderer").asObj()
+                ?.get("captionTracks").asArr().orEmpty().mapNotNull { el ->
+                    val o = el.asObj() ?: return@mapNotNull null
+                    val url = o.str("baseUrl") ?: return@mapNotNull null
+                    val lang = o.str("languageCode") ?: "en"
+                    val label = o["name"]?.runsText()?.ifBlank { lang } ?: lang
+                    VideoCaptionTrack(
+                        id = o.str("vssId") ?: lang,
+                        label = label,
+                        languageCode = lang,
+                        url = if (url.contains("fmt=")) url else "$url&fmt=json3",
+                        isAutoGenerated = o.str("kind") == "asr",
+                    )
+                }
+        }.getOrDefault(emptyList())
+
+        val storyboard = runCatching {
+            playerRoot["storyboards"].asObj()
+                ?.get("playerStoryboardSpecRenderer").asObj()?.str("spec")
+                ?.let { parseStoryboardSpec(it) }
+        }.getOrNull()
+
+        // Next endpoint for related videos, chapters & live chat continuation (all optional!)
+        val nextRoot = runCatching {
+            val nextBody = buildJsonObject {
+                putWebContext()
+                put("videoId", item.id)
+            }
+            post("https://www.youtube.com/youtubei/v1/next?prettyPrint=false", nextBody)
+        }.getOrNull()
+
+        val related = runCatching {
+            nextRoot?.let { extractVideoRenderers(it) }.orEmpty().filterNot { it.id == item.id }.take(20)
+        }.getOrDefault(emptyList())
+        val chapters = runCatching {
+            nextRoot?.let { extractChapters(it) }.orEmpty()
+        }.getOrDefault(emptyList())
+        val liveChatCont = runCatching {
+            nextRoot?.let {
+                findObjects(it, "liveChatRenderer").firstOrNull()?.get("continuations").asArr()
+                    ?.firstOrNull().asObj()?.get("reloadContinuationData").asObj()?.str("continuation")
+            }
+        }.getOrNull()
+
+        val details = playerRoot["videoDetails"].asObj()
+        val updatedDescription = runCatching { details?.str("shortDescription") }.getOrNull() ?: item.description
+        val updatedDurationSec = runCatching { details?.str("lengthSeconds")?.toLongOrNull() ?: details?.long("lengthSeconds") }.getOrNull() ?: item.durationSec
 
         VideoPlaybackInfo(
             item = item.copy(
-                description = playerRoot?.get("videoDetails")?.jsonObject?.str("shortDescription") ?: item.description,
-                durationSec = playerRoot?.get("videoDetails")?.jsonObject?.str("lengthSeconds")?.toLongOrNull() ?: item.durationSec,
+                description = updatedDescription,
+                durationSec = updatedDurationSec,
             ),
             videoQualities = qualities,
             audioTracks = audioTracks,
@@ -310,46 +373,49 @@ class YouTubeVideoProvider(
         }.getOrDefault("")
         if (text.isBlank()) return@withContext emptyList()
         runCatching {
-            val events = json.parseToJsonElement(text).jsonObject["events"] as? JsonArray ?: return@runCatching emptyList()
+            val events = json.parseToJsonElement(text).asObj()?.get("events").asArr() ?: return@runCatching emptyList()
             events.mapNotNull { el ->
-                val o = el as? JsonObject ?: return@mapNotNull null
-                val start = o["tStartMs"]?.jsonPrimitive?.longOrNull ?: return@mapNotNull null
-                val dur = o["dDurationMs"]?.jsonPrimitive?.longOrNull ?: 2500L
-                val segs = (o["segs"] as? JsonArray)?.joinToString("") { it.jsonObject["utf8"]?.jsonPrimitive?.contentOrNull.orEmpty() }
-                    ?.trim().orEmpty()
+                val o = el.asObj() ?: return@mapNotNull null
+                val start = o.long("tStartMs") ?: return@mapNotNull null
+                val dur = o.long("dDurationMs") ?: 2500L
+                val segs = o["segs"].asArr()?.joinToString("") { seg ->
+                    seg.asObj()?.str("utf8").orEmpty()
+                }?.trim().orEmpty()
                 if (segs.isBlank()) null else CaptionCue(start, start + dur, segs)
             }
         }.getOrDefault(emptyList())
     }
 
     suspend fun loadComments(videoId: String): List<VideoComment> = withContext(Dispatchers.IO) {
-        val nextBody = buildJsonObject {
-            putWebContext()
-            put("videoId", videoId)
-        }
-        val nextRoot = post("https://www.youtube.com/youtubei/v1/next?prettyPrint=false", nextBody)
-            ?: return@withContext emptyList()
-        val commentToken = findObjects(nextRoot, "itemSectionRenderer")
-            .firstOrNull { it.str("sectionIdentifier") == "comment-item-section" }
-            ?.let { findObjects(it, "continuationCommand").firstOrNull()?.str("token") }
-            ?: return@withContext emptyList()
-        val cBody = buildJsonObject {
-            putWebContext()
-            put("continuation", commentToken)
-        }
-        val cRoot = post("https://www.youtube.com/youtubei/v1/next?prettyPrint=false", cBody)
-            ?: return@withContext emptyList()
-        findObjects(cRoot, "commentRenderer").mapNotNull { r ->
-            val cid = r.str("commentId") ?: return@mapNotNull null
-            VideoComment(
-                id = cid,
-                author = r["authorText"]?.runsText().orEmpty().ifBlank { "User" },
-                authorAvatarUrl = r["authorThumbnail"]?.bestThumb(),
-                text = r["contentText"]?.runsText().orEmpty(),
-                likeCountLabel = r["voteCount"]?.runsText().orEmpty(),
-                publishedLabel = r["publishedTimeText"]?.runsText().orEmpty(),
-            )
-        }.take(40)
+        runCatching {
+            val nextBody = buildJsonObject {
+                putWebContext()
+                put("videoId", videoId)
+            }
+            val nextRoot = post("https://www.youtube.com/youtubei/v1/next?prettyPrint=false", nextBody)
+                ?: return@runCatching emptyList()
+            val commentToken = findObjects(nextRoot, "itemSectionRenderer")
+                .firstOrNull { it.str("sectionIdentifier") == "comment-item-section" }
+                ?.let { findObjects(it, "continuationCommand").firstOrNull()?.str("token") }
+                ?: return@runCatching emptyList()
+            val cBody = buildJsonObject {
+                putWebContext()
+                put("continuation", commentToken)
+            }
+            val cRoot = post("https://www.youtube.com/youtubei/v1/next?prettyPrint=false", cBody)
+                ?: return@runCatching emptyList()
+            findObjects(cRoot, "commentRenderer").mapNotNull { r ->
+                val cid = r.str("commentId") ?: return@mapNotNull null
+                VideoComment(
+                    id = cid,
+                    author = r["authorText"]?.runsText().orEmpty().ifBlank { "User" },
+                    authorAvatarUrl = r["authorThumbnail"]?.bestThumb(),
+                    text = r["contentText"]?.runsText().orEmpty(),
+                    likeCountLabel = r["voteCount"]?.runsText().orEmpty(),
+                    publishedLabel = r["publishedTimeText"]?.runsText().orEmpty(),
+                )
+            }.take(40)
+        }.getOrDefault(emptyList())
     }
 
     suspend fun loadChannel(channelId: String, showShorts: Boolean): ChannelDetail = withContext(Dispatchers.IO) {
@@ -359,9 +425,9 @@ class YouTubeVideoProvider(
         }
         val root = post("https://www.youtube.com/youtubei/v1/browse?prettyPrint=false", body)
             ?: return@withContext ChannelDetail(id = channelId, name = "Channel")
-        val meta = root["metadata"]?.jsonObject?.get("channelMetadataRenderer")?.jsonObject
+        val meta = root["metadata"].asObj()?.get("channelMetadataRenderer").asObj()
         val name = meta?.str("title") ?: "Channel"
-        val videos = extractVideoRenderers(root)
+        val videos = runCatching { extractVideoRenderers(root) }.getOrDefault(emptyList())
         val filtered = if (showShorts) videos else videos.filterNot { it.isShort }
         val byTab = linkedMapOf<String, List<VideoItem>>(
             "Videos" to filtered.filterNot { it.isShort || it.isLive },
@@ -386,9 +452,9 @@ class YouTubeVideoProvider(
      * Parses NewPipe exported subscriptions JSON (`{ "subscriptions": [{ "url": ".../channel/UC...", "name": "..." }] }`).
      */
     fun parseNewPipeSubscriptions(rawJson: String): List<VideoSubscription> = runCatching {
-        val arr = json.parseToJsonElement(rawJson).jsonObject["subscriptions"] as? JsonArray ?: return@runCatching emptyList()
+        val arr = json.parseToJsonElement(rawJson).asObj()?.get("subscriptions").asArr() ?: return@runCatching emptyList()
         arr.mapNotNull { el ->
-            val o = el as? JsonObject ?: return@mapNotNull null
+            val o = el.asObj() ?: return@mapNotNull null
             val url = o.str("url") ?: return@mapNotNull null
             val channelId = Regex("channel/(UC[A-Za-z0-9_-]{20,})").find(url)?.groupValues?.getOrNull(1)
                 ?: return@mapNotNull null
@@ -417,7 +483,7 @@ class YouTubeVideoProvider(
     private fun extractChapters(root: JsonObject): List<VideoChapter> =
         findObjects(root, "chapterRenderer").mapNotNull { r ->
             val title = r["title"]?.runsText()?.ifBlank { return@mapNotNull null } ?: return@mapNotNull null
-            val startMs = r["timeRangeStartMillis"]?.jsonPrimitive?.longOrNull ?: return@mapNotNull null
+            val startMs = r.long("timeRangeStartMillis") ?: return@mapNotNull null
             VideoChapter(title, startMs, thumbnailUrl = r["thumbnail"]?.bestThumb())
         }
 
@@ -469,7 +535,7 @@ class YouTubeVideoProvider(
         authHeaders().forEach { (k, v) -> b.header(k, v) }
         return runCatching {
             httpClient.newCall(b.build()).execute().use { r ->
-                if (!r.isSuccessful) null else json.parseToJsonElement(r.body.string()).jsonObject
+                if (!r.isSuccessful) null else json.parseToJsonElement(r.body.string()).asObj()
             }
         }.getOrNull()
     }
@@ -500,18 +566,25 @@ class YouTubeVideoProvider(
         return out
     }
 
+    private fun JsonElement?.asObj(): JsonObject? = this as? JsonObject
+    private fun JsonElement?.asArr(): JsonArray? = this as? JsonArray
+    private fun JsonElement?.asPrim(): JsonPrimitive? = this as? JsonPrimitive
+
     private fun JsonElement.runsText(): String = when (this) {
-        is JsonObject -> this["simpleText"]?.jsonPrimitive?.contentOrNull
-            ?: this["runs"]?.jsonArray?.joinToString("") { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull.orEmpty() }
+        is JsonPrimitive -> contentOrNull.orEmpty()
+        is JsonObject -> this["simpleText"]?.asPrim()?.contentOrNull
+            ?: this["runs"]?.asArr()?.joinToString("") { it.asObj()?.get("text")?.asPrim()?.contentOrNull.orEmpty() }
             ?: ""
         else -> ""
     }
 
     private fun JsonElement.bestThumb(): String? =
-        findObjects(this, "thumbnail").firstOrNull()?.get("thumbnails")?.let { it as? JsonArray }
-            ?.lastOrNull()?.jsonObject?.str("url")
-            ?: (this as? JsonObject)?.get("thumbnails")?.let { it as? JsonArray }?.lastOrNull()?.jsonObject?.str("url")
+        findObjects(this, "thumbnail").firstOrNull()?.get("thumbnails").asArr()
+            ?.lastOrNull().asObj()?.str("url")
+            ?: this.asObj()?.get("thumbnails").asArr()?.lastOrNull().asObj()?.str("url")
 
-    private fun JsonObject.str(k: String): String? = this[k]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-    private fun JsonObject.int(k: String): Int? = this[k]?.jsonPrimitive?.intOrNull
+    private fun JsonObject.str(k: String): String? = this[k]?.asPrim()?.contentOrNull?.takeIf { it.isNotBlank() }
+    private fun JsonObject.int(k: String): Int? = this[k]?.asPrim()?.let { it.intOrNull ?: it.contentOrNull?.toIntOrNull() }
+    private fun JsonObject.long(k: String): Long? = this[k]?.asPrim()?.let { it.longOrNull ?: it.contentOrNull?.toLongOrNull() }
+    private fun JsonObject.bool(k: String): Boolean? = this[k]?.asPrim()?.contentOrNull?.lowercase()?.toBooleanStrictOrNull()
 }

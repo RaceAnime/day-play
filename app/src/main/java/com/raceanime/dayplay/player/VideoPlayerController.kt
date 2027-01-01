@@ -158,7 +158,7 @@ class VideoPlayerController(
                 // DeArrow clean title
                 if (store.getBool(DayPlayStore.KEY_DEARROW, false)) {
                     launch {
-                        sponsorBlockClient.getDeArrowTitle(item.id)?.let { clean ->
+                        runCatching { sponsorBlockClient.getDeArrowTitle(item.id) }.getOrNull()?.let { clean ->
                             if (_state.value.currentVideo?.id == item.id) {
                                 _state.update { it.copy(displayTitle = clean) }
                             }
@@ -168,7 +168,7 @@ class VideoPlayerController(
                 // SponsorBlock segments
                 if (store.getBool(DayPlayStore.KEY_SPONSORBLOCK, true)) {
                     launch {
-                        val segs = sponsorBlockClient.getSkipSegments(item.id)
+                        val segs = runCatching { sponsorBlockClient.getSkipSegments(item.id) }.getOrDefault(emptyList())
                         if (_state.value.currentVideo?.id == item.id) {
                             _state.update { it.copy(skipSegments = segs) }
                         }
@@ -176,7 +176,7 @@ class VideoPlayerController(
                 }
                 // Comments
                 launch {
-                    val comments = videoProvider.loadComments(item.id)
+                    val comments = runCatching { videoProvider.loadComments(item.id) }.getOrDefault(emptyList())
                     if (_state.value.currentVideo?.id == item.id) {
                         _state.update { it.copy(comments = comments) }
                     }
@@ -206,7 +206,7 @@ class VideoPlayerController(
         _state.update { it.copy(selectedCaption = track, captionCues = emptyList()) }
         if (track == null) return
         scope.launch {
-            val cues = videoProvider.fetchCaptions(track)
+            val cues = runCatching { videoProvider.fetchCaptions(track) }.getOrDefault(emptyList())
             if (_state.value.selectedCaption?.id == track.id) {
                 _state.update { it.copy(captionCues = cues) }
             }
@@ -236,10 +236,15 @@ class VideoPlayerController(
             val videoSrc = progressiveFactory.createMediaSource(MediaItem.fromUri(quality.url))
             val audioSrc = progressiveFactory.createMediaSource(MediaItem.fromUri(audio.url))
             p.setMediaSource(MergingMediaSource(videoSrc, audioSrc), startPosMs)
+        } else if (quality != null) {
+            dataSourceFactory.registerHeaders(quality.url, info.headers)
+            val videoSrc = progressiveFactory.createMediaSource(MediaItem.fromUri(quality.url))
+            p.setMediaSource(videoSrc, startPosMs)
         } else if (hlsUrl != null) {
+            dataSourceFactory.registerHeaders(hlsUrl, info.headers)
             p.setMediaItem(MediaItem.fromUri(hlsUrl), startPosMs)
         } else {
-            _state.update { it.copy(error = "No playable video/audio formats returned") }
+            _state.update { it.copy(error = "No playable video/audio formats returned", isBuffering = false) }
             return
         }
         p.playbackParameters = PlaybackParameters(_state.value.speed, _state.value.pitch)
@@ -280,6 +285,7 @@ class VideoPlayerController(
     fun playAsMusic() {
         val v = _state.value.currentVideo ?: return
         val audio = _state.value.selectedAudio
+        val fallbackUrl = audio?.url ?: _state.value.playbackInfo?.hlsManifestUrl
         val pos = exoPlayer?.currentPosition ?: 0L
         exoPlayer?.pause()
         _state.update { it.copy(isPlayerOpen = false, isFullscreen = false) }
@@ -290,7 +296,7 @@ class VideoPlayerController(
             artist = v.channelName,
             durationMs = v.durationSec * 1000L,
             artworkUrl = v.thumbnailUrl,
-            streamUrl = audio?.url,
+            streamUrl = fallbackUrl,
             isVideo = true,
         )
         musicPlayer.playTrack(track)

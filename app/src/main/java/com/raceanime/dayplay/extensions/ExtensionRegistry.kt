@@ -17,6 +17,7 @@ import com.raceanime.dayplay.core.provider.StreamAugmenterProvider
 import com.raceanime.dayplay.core.provider.TrackProvider
 import com.raceanime.dayplay.core.provider.TrackerProvider
 import com.raceanime.dayplay.core.repo.AvailableExtension
+import com.raceanime.dayplay.core.repo.CompatibilityStatus
 import com.raceanime.dayplay.core.repo.ExtensionFormat
 import com.raceanime.dayplay.core.repo.ExtensionRepo
 import com.raceanime.dayplay.core.repo.ExtensionRole
@@ -109,7 +110,15 @@ class ExtensionRegistry(
         rebuildProviderList()
         for (ext in store.installedExtensions.value) {
             if (ext.enabled) {
-                runCatching { activateExtension(ext) }
+                val file = File(ext.filePath)
+                if (ext.format in setOf(ExtensionFormat.EAPK, ExtensionFormat.JAR_APK) && file.exists() && file.canWrite()) {
+                    EchoEapkLoader.ensureReadOnlyDex(file)
+                }
+                val err = runCatching { activateExtension(ext) }.getOrElse { it.message ?: "Load failed" }
+                val updated = applyActivationResult(ext, err)
+                if (updated != ext) {
+                    store.upsertInstalledExtension(updated)
+                }
             }
         }
         rebuildProviderList()
@@ -132,7 +141,7 @@ class ExtensionRegistry(
                 (ext.format in setOf(ExtensionFormat.EWASM, ExtensionFormat.EAPK, ExtensionFormat.ARCH, ExtensionFormat.JAR_APK) && !hasZipMagic(file)) ||
                 (ext.format == ExtensionFormat.JS_PLUGIN && looksLikeHtml(file))
             if (isBroken) {
-                runCatching { file.delete() }
+                EchoEapkLoader.deleteSafely(file)
                 store.removeInstalledExtension(ext.id)
                 removed++
             }
@@ -387,7 +396,7 @@ class ExtensionRegistry(
                     url = match,
                     fileName = match.substringAfterLast('/').substringBefore('?'),
                     format = fmt,
-                    version = tag.removePrefix("v"),
+                    version = tag.trim().trimStart('v', 'V').ifBlank { "1.0.0" },
                 )
             }
         }
@@ -445,7 +454,7 @@ class ExtensionRegistry(
                         url = normalizedUrl,
                         fileName = normalizedUrl.substringAfterLast('/').substringBefore('?').ifBlank { "${item.id}.${fmt.fileExtension}" },
                         format = fmt,
-                        version = item.version,
+                        version = item.version.trim().trimStart('v', 'V').ifBlank { "1.0.0" },
                     )
                 }
             }
@@ -494,7 +503,10 @@ class ExtensionRegistry(
                             message = "Server returned an HTML webpage instead of a downloadable extension file (${resolved.format.label}).",
                         )
                     }
-                    tempFile.writeBytes(bytes)
+                    tempFile.outputStream().use { out ->
+                        out.write(bytes)
+                        out.flush()
+                    }
                 }
 
                 // Verify magic bytes for ZIP-based packages (.ewasm, .eapk, .arch, .apk, .jar)
@@ -508,10 +520,15 @@ class ExtensionRegistry(
                 }
 
                 val finalFile = File(extDir, "${item.id}_${resolved.version.replace(Regex("[^A-Za-z0-9._-]"), "_")}.${resolved.format.fileExtension}")
-                if (finalFile.exists()) finalFile.delete()
-                if (!tempFile.renameTo(finalFile)) {
-                    tempFile.copyTo(finalFile, overwrite = true)
-                    tempFile.delete()
+                // Mark temp read-only and delete any existing read-only file before replacing (Android 14+ DEX rule).
+                if (resolved.format in setOf(ExtensionFormat.EAPK, ExtensionFormat.JAR_APK)) {
+                    EchoEapkLoader.replaceWithReadOnlyFile(tempFile, finalFile)
+                } else {
+                    if (finalFile.exists()) EchoEapkLoader.deleteSafely(finalFile)
+                    if (!tempFile.renameTo(finalFile)) {
+                        tempFile.copyTo(finalFile, overwrite = true)
+                        EchoEapkLoader.deleteSafely(tempFile)
+                    }
                 }
 
                 val installed = importLocalFile(
@@ -522,7 +539,7 @@ class ExtensionRegistry(
                     fallbackIcon = item.iconUrl,
                     fallbackVersion = resolved.version,
                 ).getOrElse { err ->
-                    finalFile.delete()
+                    EchoEapkLoader.deleteSafely(finalFile)
                     throw InstallFailureException(
                         url = resolved.url,
                         message = "Downloaded ${resolved.fileName}, but validation failed: ${err.message}",
@@ -530,7 +547,7 @@ class ExtensionRegistry(
                 }
                 installed
             } finally {
-                if (tempFile.exists()) tempFile.delete()
+                if (tempFile.exists()) EchoEapkLoader.deleteSafely(tempFile)
             }
         }
     }
@@ -538,13 +555,32 @@ class ExtensionRegistry(
     suspend fun importLocalUri(uri: Uri, displayName: String): Result<InstalledExtension> = withContext(Dispatchers.IO) {
         runCatching {
             val safeName = displayName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val tempFile = File(extDir, "tmp_${UUID.randomUUID()}_$safeName")
             val target = File(extDir, safeName)
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                target.outputStream().use { output -> input.copyTo(output) }
-            } ?: error("Could not read selected file")
-            importLocalFile(target).getOrElse { err ->
-                target.delete()
-                throw err
+            try {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    tempFile.outputStream().use { output ->
+                        input.copyTo(output)
+                        output.flush()
+                    }
+                } ?: error("Could not read selected file")
+
+                val lower = safeName.lowercase()
+                if (lower.endsWith(".eapk") || lower.endsWith(".apk") || lower.endsWith(".jar")) {
+                    EchoEapkLoader.replaceWithReadOnlyFile(tempFile, target)
+                } else {
+                    if (target.exists()) EchoEapkLoader.deleteSafely(target)
+                    if (!tempFile.renameTo(target)) {
+                        tempFile.copyTo(target, overwrite = true)
+                        EchoEapkLoader.deleteSafely(tempFile)
+                    }
+                }
+                importLocalFile(target).getOrElse { err ->
+                    EchoEapkLoader.deleteSafely(target)
+                    throw err
+                }
+            } finally {
+                if (tempFile.exists()) EchoEapkLoader.deleteSafely(tempFile)
             }
         }
     }
@@ -559,6 +595,9 @@ class ExtensionRegistry(
     ): Result<InstalledExtension> = withContext(Dispatchers.IO) {
         runCatching {
             val lower = file.name.lowercase()
+            if (lower.endsWith(".eapk") || lower.endsWith(".apk") || lower.endsWith(".jar")) {
+                EchoEapkLoader.ensureReadOnlyDex(file)
+            }
             val installed = when {
                 lower.endsWith(".ewasm") -> echoWasmHost.inspectPackage(file)
                 lower.endsWith(".eapk") -> echoEapkLoader.parseManifest(file)
@@ -569,7 +608,7 @@ class ExtensionRegistry(
                         id = file.nameWithoutExtension,
                         packageId = file.nameWithoutExtension,
                         name = file.nameWithoutExtension,
-                        version = fallbackVersion ?: "1.0.0",
+                        version = (fallbackVersion ?: "1.0.0").trim().trimStart('v', 'V').ifBlank { "1.0.0" },
                         format = ExtensionFormat.JS_PLUGIN,
                         role = fallbackRole,
                         filePath = file.absolutePath,
@@ -585,6 +624,7 @@ class ExtensionRegistry(
                 else -> error("Unsupported extension file type: ${file.name}")
             }.let { base ->
                 base.copy(
+                    version = base.version.trim().trimStart('v', 'V').ifBlank { "1.0.0" },
                     sourceUrl = sourceUrl,
                     repoId = repoId,
                     iconUrl = base.iconUrl ?: fallbackIcon,
@@ -594,10 +634,14 @@ class ExtensionRegistry(
 
             // Activate & verify before storing permanently if it's a runtime extension
             val activateError = activateExtension(installed)
-            val finalExt = installed.copy(loadError = activateError)
+            val finalExt = applyActivationResult(installed, activateError)
             store.upsertInstalledExtension(finalExt)
 
-            if (finalExt.format == ExtensionFormat.EWASM && finalExt.requestedPermissions.isNotEmpty() && finalExt.approvedPermissions.isEmpty()) {
+            if (finalExt.format == ExtensionFormat.EWASM &&
+                finalExt.compatibility == CompatibilityStatus.COMPATIBLE &&
+                finalExt.requestedPermissions.isNotEmpty() &&
+                finalExt.approvedPermissions.isEmpty()
+            ) {
                 _pendingPermissionExt.value = finalExt
             }
             rebuildProviderList()
@@ -612,7 +656,7 @@ class ExtensionRegistry(
         _pendingPermissionExt.value = null
         echoWasmHost.unload(extId)
         val err = activateExtension(updated)
-        store.upsertInstalledExtension(updated.copy(loadError = err))
+        store.upsertInstalledExtension(applyActivationResult(updated, err))
         rebuildProviderList()
     }
 
@@ -625,7 +669,7 @@ class ExtensionRegistry(
         store.upsertInstalledExtension(updated)
         if (enabled) {
             val err = activateExtension(updated)
-            store.upsertInstalledExtension(updated.copy(loadError = err))
+            store.upsertInstalledExtension(applyActivationResult(updated, err))
         } else {
             deactivateExtension(updated)
         }
@@ -636,9 +680,31 @@ class ExtensionRegistry(
         deactivateExtension(ext)
         store.removeInstalledExtension(ext.id)
         if (ext.format !in setOf(ExtensionFormat.STREMIO, ExtensionFormat.RADIO_M3U, ExtensionFormat.PODCAST_RSS)) {
-            runCatching { File(ext.filePath).delete() }
+            EchoEapkLoader.deleteSafely(File(ext.filePath))
         }
         rebuildProviderList()
+    }
+
+    private fun applyActivationResult(ext: InstalledExtension, error: String?): InstalledExtension {
+        if (error == null) {
+            val restoredCompat = if (
+                ext.compatibility == CompatibilityStatus.INCOMPATIBLE_API &&
+                ext.compatibilityNote?.contains("protocol v", ignoreCase = true) == true
+            ) {
+                CompatibilityStatus.COMPATIBLE
+            } else ext.compatibility
+            return ext.copy(loadError = null, compatibility = restoredCompat)
+        }
+        val protoMatch = Regex("""protocol v(\d+)""", RegexOption.IGNORE_CASE).find(error)
+        if (ext.format == ExtensionFormat.EWASM && protoMatch != null) {
+            val protoVer = protoMatch.groupValues[1]
+            return ext.copy(
+                compatibility = CompatibilityStatus.INCOMPATIBLE_API,
+                compatibilityNote = "Protocol v$protoVer (unsupported by host v2). Update or rebuild for Echo SDK 1.1+.",
+                loadError = error,
+            )
+        }
+        return ext.copy(loadError = error)
     }
 
     private suspend fun activateExtension(ext: InstalledExtension): String? {

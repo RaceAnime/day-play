@@ -10,9 +10,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -197,9 +200,10 @@ fun ExtensionsScreen(app: DayPlayApp) {
             }
         }
 
+        val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 170.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 210.dp + navBottom),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             when (tab) {
@@ -289,7 +293,7 @@ fun ExtensionsScreen(app: DayPlayApp) {
                         GlassCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
                             Row(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text("${item.name}  v${item.version}", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+                                    Text("${item.name}  ${formatVersion(item.version)}", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
                                     Text("$badgeLabel • ${item.repoName}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                                     if (item.description.isNotBlank()) {
                                         Text(item.description, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
@@ -310,7 +314,7 @@ fun ExtensionsScreen(app: DayPlayApp) {
                                             app.registry.installAvailable(item)
                                                 .onSuccess {
                                                     statusMessage = if (it.loadError == null) {
-                                                        "Installed ${it.name} (${it.format.label} v${it.version})"
+                                                        "Installed ${it.name} (${it.format.label} ${formatVersion(it.version)})"
                                                     } else {
                                                         "Downloaded ${it.name} (${it.format.label}), load error: ${it.loadError}"
                                                     }
@@ -342,12 +346,17 @@ fun ExtensionsScreen(app: DayPlayApp) {
                     }
                     if (filtered.isEmpty()) item { EmptyHint("No verified installed extensions yet. Install from Available or import a local .ewasm / .eapk / .arch / .js file.") }
                     items(filtered, key = { "${it.format.name}_${it.id}" }) { ext ->
+                        val statusColor = when {
+                            ext.compatibility != CompatibilityStatus.COMPATIBLE -> DayPlayColors.Warning
+                            ext.loadError != null -> DayPlayColors.Warning
+                            else -> DayPlayColors.Teal
+                        }
                         GlassCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
                             Column(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text("${ext.name}  v${ext.version}", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
-                                        Text("${ext.format.label} • ${ext.role.label} • ${ext.compatibility.label}", style = MaterialTheme.typography.labelSmall, color = DayPlayColors.Teal)
+                                        Text("${ext.name}  ${formatVersion(ext.version)}", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+                                        Text("${ext.format.label} • ${ext.role.label} • ${ext.compatibility.label}", style = MaterialTheme.typography.labelSmall, color = statusColor)
                                         ext.loadError?.let { err ->
                                             Text("Load error: $err", style = MaterialTheme.typography.labelSmall, color = DayPlayColors.Danger)
                                         } ?: ext.compatibilityNote?.let { note ->
@@ -360,7 +369,7 @@ fun ExtensionsScreen(app: DayPlayApp) {
                                     )
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    if (ext.requestedPermissions.isNotEmpty()) {
+                                    if (ext.requestedPermissions.isNotEmpty() && ext.compatibility == CompatibilityStatus.COMPATIBLE) {
                                         TextButton(onClick = { scope.launch { app.registry.approvePermissions(ext.id, ext.requestedPermissions.toSet()) } }) {
                                             Icon(Icons.Rounded.Security, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
                                             Spacer(Modifier.width(4.dp))
@@ -572,6 +581,9 @@ private fun StatPill(label: String, value: String) {
 private fun EmptyHint(text: String) {
     Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(16.dp))
 }
+
+private fun formatVersion(version: String): String =
+    "v" + version.trim().trimStart('v', 'V').ifBlank { "1.0.0" }
 
 private fun queryDisplayName(context: android.content.Context, uri: Uri): String? =
     context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
