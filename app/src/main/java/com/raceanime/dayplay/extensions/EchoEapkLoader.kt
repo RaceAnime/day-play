@@ -415,8 +415,9 @@ class EchoEapkProviderAdapter(
             is SettingSlider -> settingsBridge.putInt(key, value.toFloatOrNull()?.toInt() ?: value.toIntOrNull())
             else -> settingsBridge.putString(key, value)
         }
-        if (client is SettingsChangeListenerClient) {
-            runCatching { client.onSettingsChanged(settingsBridge, key) }
+        val listener = client as? SettingsChangeListenerClient
+        if (listener != null) {
+            runCatching { listener.onSettingsChanged(settingsBridge, key) }
                 .onFailure { Log.w("DayPlayExt", "${installed.name}: onSettingsChanged($key) failed", it) }
         }
     }
@@ -427,8 +428,9 @@ class EchoEapkProviderAdapter(
                 .onFailure { Log.w("DayPlayExt", "${installed.name}: SettingOnClick($key) failed", it) }
             return
         }
-        if (client is SettingsChangeListenerClient) {
-            runCatching { client.onSettingsChanged(settingsBridge, key) }
+        val listener = client as? SettingsChangeListenerClient
+        if (listener != null) {
+            runCatching { listener.onSettingsChanged(settingsBridge, key) }
                 .onFailure { Log.w("DayPlayExt", "${installed.name}: onSettingsChanged($key) failed", it) }
         }
     }
