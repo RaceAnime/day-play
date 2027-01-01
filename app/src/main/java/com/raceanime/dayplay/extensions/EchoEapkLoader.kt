@@ -12,6 +12,7 @@ import com.raceanime.dayplay.core.model.FeedPage
 import com.raceanime.dayplay.core.model.FeedTab
 import com.raceanime.dayplay.core.model.ItemKind
 import com.raceanime.dayplay.core.model.LyricLine
+import com.raceanime.dayplay.core.model.LyricWord
 import com.raceanime.dayplay.core.model.LyricsResult
 import com.raceanime.dayplay.core.model.Playlist
 import com.raceanime.dayplay.core.model.ProviderCapability
@@ -63,12 +64,6 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.zip.ZipFile
 
-/**
- * Isolated `DexClassLoader` loader for legacy Echo `.eapk` extensions
- * (`dev.brahmkshatriya.echo:common-android:1.0.0`).
- * Extracts bundled ABI-matching `.so` libraries and adapts all Echo legacy client interfaces
- * into Day Play's unified `MusicProvider` contracts.
- */
 class EchoEapkLoader(private val context: Context) {
 
     fun parseManifest(file: File): InstalledExtension {
@@ -179,16 +174,20 @@ class EchoEapkProviderAdapter(
 
     override suspend fun loadHome(tab: FeedTab?, cursor: String?): FeedPage<Shelf> {
         val c = client as? HomeFeedClient ?: return FeedPage(emptyList())
-        val page = c.loadHomeFeed().pagedData.loadPage(cursor)
+        val feed = c.loadHomeFeed()
+        val selectedTab = tab?.let { t -> feed.tabs.firstOrNull { it.id == t.id } }
+        val page = feed.getPagedData(selectedTab).pagedData.loadPage(cursor)
         val shelves = page.data.mapNotNull { it.toDayPlayShelf() }
-        return FeedPage(shelves, page.continuation)
+        return FeedPage(shelves, page.continuation, feed.tabs.map { FeedTab(it.id, it.title) })
     }
 
     override suspend fun search(query: String, tab: FeedTab?, cursor: String?): FeedPage<FeedItem> {
         val c = client as? SearchFeedClient ?: return FeedPage(emptyList())
-        val page = c.loadSearchFeed(query).pagedData.loadPage(cursor)
+        val feed = c.loadSearchFeed(query)
+        val selectedTab = tab?.let { t -> feed.tabs.firstOrNull { it.id == t.id } }
+        val page = feed.getPagedData(selectedTab).pagedData.loadPage(cursor)
         val items = page.data.flatMap { it.toDayPlayShelf()?.items.orEmpty() }
-        return FeedPage(items, page.continuation)
+        return FeedPage(items, page.continuation, feed.tabs.map { FeedTab(it.id, it.title) })
     }
 
     override suspend fun resolveStream(track: Track): StreamInfo {
@@ -211,43 +210,58 @@ class EchoEapkProviderAdapter(
     override suspend fun loadAlbum(albumId: String): Album {
         val c = client as? AlbumClient ?: return Album(albumId, id, "Album")
         val alb = c.loadAlbum(LegacyAlbum(albumId, ""))
-        val tracks = c.loadTracks(alb)?.pagedData?.loadPage(null)?.data?.map { it.toDayPlayTrack() }.orEmpty()
+        val tracks = c.loadTracks(alb)?.getPagedData(null)?.pagedData?.loadPage(null)?.data?.map { it.toDayPlayTrack() }.orEmpty()
         return Album(alb.id, id, alb.title, alb.artists.joinToString(", ") { it.name }, artworkUrl = alb.cover.toUrl(), tracks = tracks, trackCount = tracks.size)
     }
 
     override suspend fun loadArtist(artistId: String): Artist {
         val c = client as? ArtistClient ?: return Artist(artistId, id, "Artist")
         val art = c.loadArtist(LegacyArtist(artistId, ""))
-        val shelves = runCatching { c.loadFeed(art).pagedData.loadPage(null).data.mapNotNull { it.toDayPlayShelf() } }.getOrDefault(emptyList())
+        val shelves = runCatching { c.loadFeed(art).getPagedData(null).pagedData.loadPage(null).data.mapNotNull { it.toDayPlayShelf() } }.getOrDefault(emptyList())
         return Artist(art.id, id, art.name, artworkUrl = art.cover.toUrl(), bio = art.bio.orEmpty(), shelves = shelves)
     }
 
     override suspend fun loadPlaylist(playlistId: String): Playlist {
         val c = client as? PlaylistClient ?: return Playlist(playlistId, id, "Playlist")
         val pl = c.loadPlaylist(LegacyPlaylist(playlistId, "", isEditable = false))
-        val tracks = c.loadTracks(pl).pagedData.loadPage(null).data.map { it.toDayPlayTrack() }
+        val tracks = c.loadTracks(pl).getPagedData(null).pagedData.loadPage(null).data.map { it.toDayPlayTrack() }
         return Playlist(pl.id, id, pl.title, pl.description.orEmpty(), isRemote = true, artworkUrl = pl.cover.toUrl(), tracks = tracks, trackCount = tracks.size)
     }
 
     override suspend fun getLyrics(track: Track): LyricsResult? {
         val c = client as? LyricsClient ?: return null
-        val first = c.searchTrackLyrics(id, track.toLegacyTrack()).pagedData.loadPage(null).data.firstOrNull() ?: return null
+        val first = c.searchTrackLyrics(id, track.toLegacyTrack()).getPagedData(null).pagedData.loadPage(null).data.firstOrNull() ?: return null
         val loaded = c.loadLyrics(first)
         return when (val l = loaded.lyrics) {
-            is LegacyLyrics.TimedWithDuration -> LyricsResult(
-                source = name, title = loaded.title,
+            is LegacyLyrics.Timed -> LyricsResult(
+                source = name,
+                title = loaded.title,
                 synced = l.list.map { LyricLine(it.startTime, it.endTime, it.text) },
                 plain = l.list.joinToString("\n") { it.text },
             )
+            is LegacyLyrics.WordByWord -> LyricsResult(
+                source = name,
+                title = loaded.title,
+                synced = l.list.mapNotNull { words ->
+                    val firstW = words.firstOrNull() ?: return@mapNotNull null
+                    LyricLine(
+                        startMs = firstW.startTime,
+                        endMs = words.lastOrNull()?.endTime,
+                        text = words.joinToString(" ") { it.text },
+                        words = words.map { w -> LyricWord(w.startTime, w.endTime, w.text) },
+                    )
+                },
+                hasWordSync = true,
+            )
             is LegacyLyrics.Simple -> LyricsResult(source = name, title = loaded.title, plain = l.text)
-            else -> null
+            null -> null
         }
     }
 
     override suspend fun getRadioTracks(seedTrack: Track): List<Track> {
         val c = client as? RadioClient ?: return emptyList()
         val r = c.radio(seedTrack.toLegacyTrack(), null)
-        return c.loadTracks(r).pagedData.loadPage(null).data.map { it.toDayPlayTrack() }
+        return c.loadTracks(r).getPagedData(null).pagedData.loadPage(null).data.map { it.toDayPlayTrack() }
     }
 
     override suspend fun submitCredentials(methodId: String, values: Map<String, String>): Result<String> = runCatching {
@@ -270,13 +284,13 @@ class EchoEapkProviderAdapter(
 
     override suspend fun onTrackStarted(track: Track) {
         if (client is TrackerClient) {
-            runCatching { client.onTrackChanged(TrackDetails(track.toLegacyTrack(), null, null)) }
+            runCatching { client.onTrackChanged(TrackDetails(id, track.toLegacyTrack(), null, 0L, track.durationMs.takeIf { it > 0 })) }
         }
     }
 
     override suspend fun onPlaybackProgress(track: Track, positionMs: Long, durationMs: Long, isPlaying: Boolean) {
         if (client is TrackerClient) {
-            runCatching { client.onPlayingStateChanged(TrackDetails(track.toLegacyTrack(), null, null), isPlaying) }
+            runCatching { client.onPlayingStateChanged(TrackDetails(id, track.toLegacyTrack(), null, positionMs, durationMs.takeIf { it > 0 }), isPlaying) }
         }
     }
 

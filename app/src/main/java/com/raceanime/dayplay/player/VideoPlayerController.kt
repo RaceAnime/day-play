@@ -229,14 +229,15 @@ class VideoPlayerController(
     ) {
         val p = ensurePlayer()
         val progressiveFactory = ProgressiveMediaSource.Factory(dataSourceFactory)
+        val hlsUrl = info.hlsManifestUrl
         if (quality != null && audio != null) {
             dataSourceFactory.registerHeaders(quality.url, info.headers)
             dataSourceFactory.registerHeaders(audio.url, info.headers)
             val videoSrc = progressiveFactory.createMediaSource(MediaItem.fromUri(quality.url))
             val audioSrc = progressiveFactory.createMediaSource(MediaItem.fromUri(audio.url))
             p.setMediaSource(MergingMediaSource(videoSrc, audioSrc), startPosMs)
-        } else if (info.hlsManifestUrl != null) {
-            p.setMediaItem(MediaItem.fromUri(info.hlsManifestUrl), startPosMs)
+        } else if (hlsUrl != null) {
+            p.setMediaItem(MediaItem.fromUri(hlsUrl), startPosMs)
         } else {
             _state.update { it.copy(error = "No playable video/audio formats returned") }
             return

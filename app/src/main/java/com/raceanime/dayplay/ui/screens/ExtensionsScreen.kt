@@ -313,8 +313,8 @@ fun ExtensionsScreen(app: DayPlayApp) {
                                         Text("${ext.format.label} • ${ext.compatibility.label}", style = MaterialTheme.typography.labelSmall, color = DayPlayColors.Teal)
                                         if (ext.loadError != null) {
                                             Text("Load error: ${ext.loadError}", style = MaterialTheme.typography.labelSmall, color = DayPlayColors.Danger)
-                                        } else if (ext.compatibilityNote != null) {
-                                            Text(ext.compatibilityNote, style = MaterialTheme.typography.labelSmall, color = DayPlayColors.Warning)
+                                        } else ext.compatibilityNote?.let { note ->
+                                            Text(note, style = MaterialTheme.typography.labelSmall, color = DayPlayColors.Warning)
                                         }
                                     }
                                     Switch(
@@ -409,7 +409,7 @@ fun ExtensionsScreen(app: DayPlayApp) {
                             Column(modifier = Modifier.padding(10.dp)) {
                                 Text("HTTP ${d.httpStatus ?: "ERR"} • parsed=${d.parsedCount} • ${d.detectedFormat?.label ?: "unknown"}", style = MaterialTheme.typography.labelLarge, color = if (d.error != null) DayPlayColors.Danger else DayPlayColors.Teal)
                                 Text(d.resolvedUrl, style = MaterialTheme.typography.labelSmall, color = DayPlayColors.TextSecondary)
-                                if (d.error != null) Text(d.error, style = MaterialTheme.typography.bodyMedium, color = DayPlayColors.Danger)
+                                d.error?.let { errText -> Text(errText, style = MaterialTheme.typography.bodyMedium, color = DayPlayColors.Danger) }
                                 if (d.rawSnippet.isNotBlank()) {
                                     Text(d.rawSnippet.take(220), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall, color = DayPlayColors.TextSecondary)
                                 }

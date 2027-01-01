@@ -379,9 +379,9 @@ fun TrackRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        if (track.formatLabel != null) {
+        track.formatLabel?.let { fmt ->
             Text(
-                track.formatLabel,
+                fmt,
                 style = MaterialTheme.typography.labelSmall,
                 color = DayPlayColors.Teal,
                 modifier = Modifier
@@ -445,9 +445,9 @@ fun ShelfSection(
                                     modifier = Modifier.align(Alignment.Center).size(36.dp),
                                 )
                             }
-                            if (!item.badge.isNullOrBlank()) {
+                            item.badge?.takeIf { it.isNotBlank() }?.let { b ->
                                 Text(
-                                    item.badge,
+                                    b,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Color.White,
                                     modifier = Modifier

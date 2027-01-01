@@ -69,8 +69,9 @@ class GenericJsPluginProvider(
     }
 
     override suspend fun resolveStream(track: Track): StreamInfo = withContext(Dispatchers.IO) {
-        if (!track.streamUrl.isNullOrBlank()) {
-            return@withContext StreamInfo(url = track.streamUrl, qualityLabel = name, sourceProviderId = id)
+        val preResolved = track.streamUrl
+        if (!preResolved.isNullOrBlank()) {
+            return@withContext StreamInfo(url = preResolved, qualityLabel = name, sourceProviderId = id)
         }
         val raw = runJs(readScript()) { qjs ->
             val tid = track.id.replace("\\", "\\\\").replace("\"", "\\\"")
@@ -98,7 +99,7 @@ class GenericJsPluginProvider(
             }
             qjs.function("__dp_btoa") { Base64.encodeToString(it[0].toString().toByteArray(Charsets.ISO_8859_1), Base64.NO_WRAP) }
             qjs.function("__dp_atob") { String(Base64.decode(it[0].toString(), Base64.DEFAULT), Charsets.ISO_8859_1) }
-            qjs.evaluate<Unit>(ArchiveTuneArchLoader.POLYFILL_JS)
+            qjs.evaluate<Unit>(ArchStreamAugmenter.POLYFILL_JS)
             qjs.evaluate<Unit>("var module = { exports: {} }; var exports = module.exports;\n$script")
             block(qjs)
         } catch (_: Exception) {

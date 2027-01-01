@@ -164,9 +164,10 @@ class PlayerController(
             try {
                 // Check offline downloaded file first
                 val localDownloaded = downloadManagerProvider().localPathFor(track)
+                val trackLocalPath = track.localPath
                 val stream = when {
                     localDownloaded != null -> StreamInfo(url = "file://$localDownloaded", qualityLabel = "Offline", sourceProviderId = "offline")
-                    track.isLocal && !track.localPath.isNullOrBlank() -> StreamInfo(url = track.localPath, qualityLabel = "Local", sourceProviderId = "local")
+                    track.isLocal && !trackLocalPath.isNullOrBlank() -> StreamInfo(url = trackLocalPath, qualityLabel = "Local", sourceProviderId = "local")
                     else -> resolveStream(track)
                 }
 

@@ -339,7 +339,7 @@ fun VideoSubscriptionsScreen(
                     modifier = Modifier.fillMaxWidth().height(380.dp),
                     factory = { ctx ->
                         WebView(ctx).apply {
-                            settings.javaScriptEnabled = true
+                            this.settings.javaScriptEnabled = true
                             CookieManager.getInstance().setAcceptCookie(true)
                             webViewClient = WebViewClient()
                             loadUrl("https://accounts.google.com/ServiceLogin?service=youtube&continue=https://www.youtube.com")
