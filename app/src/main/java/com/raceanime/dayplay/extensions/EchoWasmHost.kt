@@ -297,15 +297,11 @@ class EchoWasmProviderAdapter(
         is StreamMedia.BackgroundVideo -> StreamInfo(
             url = media.url,
             headers = media.headers,
-            mimeType = media.mimeType,
+            mimeType = "video/mp4",
             qualityLabel = "Video",
             sourceProviderId = id,
         )
-        is StreamMedia.Merged -> {
-            val firstHttp = media.sources.firstOrNull { it is StreamMedia.Http }
-            if (firstHttp != null) resolveMedia(firstHttp, bitrate, label)
-            else error("Merged stream from $name contains no HTTP source")
-        }
+        is StreamMedia.Merged -> resolveMedia(media.audio, bitrate, label)
         is StreamMedia.Subtitle -> error("Subtitle-only media returned instead of audio by $name")
         is StreamMedia.Raw -> error("Raw byte-stream media requires local proxy playback (not yet supported in Day Play)")
     }

@@ -283,19 +283,18 @@ class EchoEapkProviderAdapter(
     }
 
     override suspend fun onTrackStarted(track: Track) {
-        if (client is TrackerClient) {
-            runCatching { client.onTrackChanged(TrackDetails(id, track.toLegacyTrack(), null, 0L, track.durationMs.takeIf { it > 0 })) }
-        }
+        val tracker = client as? TrackerClient ?: return
+        runCatching { tracker.onTrackChanged(TrackDetails(id, track.toLegacyTrack(), null, 0L, track.durationMs.takeIf { it > 0 })) }
     }
 
     override suspend fun onPlaybackProgress(track: Track, positionMs: Long, durationMs: Long, isPlaying: Boolean) {
-        if (client is TrackerClient) {
-            runCatching { client.onPlayingStateChanged(TrackDetails(id, track.toLegacyTrack(), null, positionMs, durationMs.takeIf { it > 0 }), isPlaying) }
-        }
+        val tracker = client as? TrackerClient ?: return
+        runCatching { tracker.onPlayingStateChanged(TrackDetails(id, track.toLegacyTrack(), null, positionMs, durationMs.takeIf { it > 0 }), isPlaying) }
     }
 
     override suspend fun onTrackCompleted(track: Track) {
-        if (client is TrackerClient) runCatching { client.onTrackChanged(null) }
+        val tracker = client as? TrackerClient ?: return
+        runCatching { tracker.onTrackChanged(null) }
     }
 
     private fun extractStreamInfo(media: Streamable.Media, label: String): StreamInfo = when (media) {
