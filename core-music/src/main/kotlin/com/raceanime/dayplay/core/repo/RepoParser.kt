@@ -16,6 +16,7 @@ import java.net.URI
 /**
  * Universal repository/manifest parser with full diagnostics.
  * Supports:
+ *  - Echo index JSON (`echo_extensions.json`: `id`, `type`, `name`, `subtitle`, `iconUrl`, `url` [homepage], `updateUrl` [releases/latest])
  *  - Echo 2027 `.ewasm` store JSON (`{ "extensions": [...] }`)
  *  - Echo legacy `.eapk` store JSON / GitHub releases JSON arrays
  *  - ArchiveTune `.arch` module index JSON (flags `appAttestation@1` honestly)
@@ -36,6 +37,8 @@ object RepoParser {
                 val spec = trimmed.removePrefix("github:").trim()
                 "https://raw.githubusercontent.com/$spec"
             }
+            trimmed.contains("github.com/") && trimmed.contains("/blob/") ->
+                trimmed.replace("github.com/", "raw.githubusercontent.com/").replace("/blob/", "/")
             else -> trimmed
         }
     }
@@ -71,21 +74,7 @@ object RepoParser {
         }
 
         if (trimmed.isEmpty()) {
-            return RepoParseResult(
-                repoName = null,
-                format = null,
-                extensions = emptyList(),
-                diagnostic = RepoFetchDiagnostic(
-                    timestampMs = nowMs,
-                    input = input,
-                    resolvedUrl = resolvedUrl,
-                    httpStatus = httpStatus,
-                    contentType = contentType,
-                    rawSnippet = "",
-                    parsedCount = 0,
-                    error = "Empty response body",
-                ),
-            )
+            return errorResult(input, resolvedUrl, httpStatus, contentType, "", "Empty response body", nowMs)
         }
 
         // M3U / M3U8 radio playlist
@@ -94,11 +83,12 @@ object RepoParser {
             resolvedUrl.substringBefore('?').endsWith(".m3u8", true)
         ) {
             val item = AvailableExtension(
-                id = "m3u_${repoId}",
+                id = "m3u_$repoId",
                 packageId = "m3u.$repoId",
                 name = inferTitleFromUrl(resolvedUrl).ifBlank { "Radio Playlist" },
                 version = "1.0.0",
                 format = ExtensionFormat.RADIO_M3U,
+                role = ExtensionRole.MUSIC,
                 repoId = repoId,
                 repoName = "Radio Playlist",
                 downloadUrl = resolvedUrl,
@@ -116,11 +106,12 @@ object RepoParser {
                 .find(trimmed)?.groupValues?.getOrNull(1)?.trim()
                 ?.takeIf { it.isNotBlank() } ?: inferTitleFromUrl(resolvedUrl)
             val item = AvailableExtension(
-                id = "rss_${repoId}",
+                id = "rss_$repoId",
                 packageId = "rss.$repoId",
                 name = title.ifBlank { "Podcast Feed" },
                 version = "1.0.0",
                 format = ExtensionFormat.PODCAST_RSS,
+                role = ExtensionRole.MUSIC,
                 repoId = repoId,
                 repoName = title.ifBlank { "Podcast Feed" },
                 downloadUrl = resolvedUrl,
@@ -129,25 +120,10 @@ object RepoParser {
             return ok(item.repoName, ExtensionFormat.PODCAST_RSS, listOf(item), input, resolvedUrl, httpStatus, contentType, snippet, nowMs)
         }
 
-        // JSON formats
         val element = try {
             json.parseToJsonElement(trimmed)
         } catch (e: Exception) {
-            return RepoParseResult(
-                repoName = null,
-                format = null,
-                extensions = emptyList(),
-                diagnostic = RepoFetchDiagnostic(
-                    timestampMs = nowMs,
-                    input = input,
-                    resolvedUrl = resolvedUrl,
-                    httpStatus = httpStatus,
-                    contentType = contentType,
-                    rawSnippet = snippet,
-                    parsedCount = 0,
-                    error = "JSON parse error: ${e.message}",
-                ),
-            )
+            return errorResult(input, resolvedUrl, httpStatus, contentType, snippet, "JSON parse error: ${e.message}", nowMs)
         }
 
         return try {
@@ -182,6 +158,7 @@ object RepoParser {
                 name = obj.str("name") ?: id,
                 version = obj.str("version") ?: "1.0.0",
                 format = ExtensionFormat.STREMIO,
+                role = ExtensionRole.MUSIC,
                 repoId = repoId,
                 repoName = repoName,
                 downloadUrl = resolvedUrl,
@@ -210,8 +187,8 @@ object RepoParser {
             return ok(repoName, detected, list, input, resolvedUrl, httpStatus, contentType, snippet, nowMs)
         }
 
-        // 3. Single extension manifest object (Echo or .arch or JS plugin)
-        if ("id" in obj && ("version" in obj || "url" in obj || "downloadUrl" in obj || "entry" in obj)) {
+        // 3. Single extension manifest object
+        if ("id" in obj && ("version" in obj || "updateUrl" in obj || "downloadUrl" in obj || "url" in obj || "entry" in obj)) {
             val single = parseEntry(obj, repoId, repoName, resolvedUrl, "single")
                 ?: return errorResult(input, resolvedUrl, httpStatus, contentType, snippet, "Missing download URL in single extension manifest", nowMs)
             return ok(repoName, single.format, listOf(single), input, resolvedUrl, httpStatus, contentType, snippet, nowMs)
@@ -235,8 +212,7 @@ object RepoParser {
         nowMs: Long,
     ): RepoParseResult {
         val repoName = inferTitleFromUrl(resolvedUrl)
-        // Check if GitHub Releases array (`assets` field)
-        val fromReleases = mutableListOf<AvailableExtension>()
+        val parsed = mutableListOf<AvailableExtension>()
         for (el in arr) {
             val obj = el as? JsonObject ?: continue
             val assets = obj["assets"] as? JsonArray
@@ -248,12 +224,13 @@ object RepoParser {
                     val dl = asset.str("browser_download_url").orEmpty()
                     val fmt = detectFormatFromUrl(fileName) ?: continue
                     val id = fileName.substringBeforeLast('.')
-                    fromReleases += AvailableExtension(
+                    parsed += AvailableExtension(
                         id = id,
                         packageId = id,
                         name = id,
                         version = tag.removePrefix("v"),
                         format = fmt,
+                        role = ExtensionRole.MUSIC,
                         repoId = repoId,
                         repoName = repoName,
                         downloadUrl = dl,
@@ -261,17 +238,17 @@ object RepoParser {
                     )
                 }
             } else {
-                parseEntry(obj, repoId, repoName, resolvedUrl, "array")?.let { fromReleases += it }
+                parseEntry(obj, repoId, repoName, resolvedUrl, "array")?.let { parsed += it }
             }
         }
-        if (fromReleases.isEmpty()) {
+        if (parsed.isEmpty()) {
             return errorResult(
                 input, resolvedUrl, httpStatus, contentType, snippet,
-                "JSON array had ${arr.size} entries, but none matched .ewasm, .eapk, .arch, or JS plugin formats",
+                "JSON array had ${arr.size} entries, but none matched Echo index, .ewasm, .eapk, .arch, or JS plugin formats",
                 nowMs,
             )
         }
-        return ok(repoName, fromReleases.first().format, fromReleases, input, resolvedUrl, httpStatus, contentType, snippet, nowMs)
+        return ok(repoName, parsed.first().format, parsed, input, resolvedUrl, httpStatus, contentType, snippet, nowMs)
     }
 
     private fun parseEntry(
@@ -281,48 +258,83 @@ object RepoParser {
         baseUrl: String,
         listKey: String,
     ): AvailableExtension? {
-        val rawUrl = obj.str("downloadUrl")
+        // Explicit Echo index detection (e.g., itsmechinmoy/echo-extensions/echo_extensions.json):
+        // `url` is a website/repo homepage; `updateUrl` is the actual GitHub releases endpoint!
+        val explicitUpdateUrl = obj.str("updateUrl") ?: obj.str("update_url")
+        val explicitDownloadUrl = obj.str("downloadUrl")
             ?: obj.str("download_url")
-            ?: obj.str("url")
             ?: obj.str("wasmUrl")
             ?: obj.str("apkUrl")
             ?: obj.str("archUrl")
             ?: obj.str("file")
             ?: obj.str("entry")
             ?: obj.nestedUrl("download")
+        val rawUrlField = obj.str("url")
+        val echoType = obj.str("type")?.lowercase()
+
+        val isEchoIndexEntry = explicitDownloadUrl == null &&
+            explicitUpdateUrl != null &&
+            (echoType in setOf("music", "lyrics", "tracker", "misc", "downloader") ||
+                explicitUpdateUrl.contains("github.com/repos/") ||
+                explicitUpdateUrl.contains("github.com/"))
+
+        val rawTarget = explicitDownloadUrl
+            ?: if (isEchoIndexEntry) explicitUpdateUrl
+            else rawUrlField ?: explicitUpdateUrl
             ?: return null
 
-        val downloadUrl = resolveRelative(baseUrl, rawUrl)
+        val downloadUrl = normalizeInputUrl(resolveRelative(baseUrl, rawTarget))
+        val homepageUrl = rawUrlField?.takeIf { it != downloadUrl }
         val id = obj.str("id") ?: obj.str("packageId") ?: obj.str("internalName")
             ?: downloadUrl.substringAfterLast('/').substringBefore('?').substringBeforeLast('.')
         val pkgId = obj.str("packageId") ?: obj.str("package") ?: id
         val name = obj.str("name") ?: obj.str("title") ?: id
-        val version = obj.str("version") ?: obj.str("ver") ?: "1.0.0"
+        val rawVersion = obj.str("version") ?: obj.str("ver")
+        val version = rawVersion ?: if (isEchoIndexEntry) "latest" else "1.0.0"
         val versionCode = obj.int("versionCode") ?: obj.int("version_code") ?: 1
+        val description = obj.str("description") ?: obj.str("subtitle").orEmpty()
+
+        val role = when (echoType) {
+            "lyrics" -> ExtensionRole.LYRICS
+            "tracker" -> ExtensionRole.TRACKER
+            "downloader" -> ExtensionRole.DOWNLOADER
+            "misc" -> ExtensionRole.MISC
+            else -> if (listKey == "modules" || downloadUrl.lowercase().contains(".arch")) ExtensionRole.AUGMENTER else ExtensionRole.MUSIC
+        }
 
         val runtimeHint = obj.str("runtime")?.lowercase().orEmpty()
+        val lowerDl = downloadUrl.substringBefore('?').lowercase()
         val format = when {
-            runtimeHint == "wasm" || downloadUrl.lowercase().contains(".ewasm") -> ExtensionFormat.EWASM
-            downloadUrl.lowercase().contains(".eapk") -> ExtensionFormat.EAPK
-            downloadUrl.lowercase().contains(".arch") || listKey == "modules" -> ExtensionFormat.ARCH
-            downloadUrl.lowercase().contains(".js") || listKey == "plugins" -> ExtensionFormat.JS_PLUGIN
-            downloadUrl.lowercase().contains(".apk") || downloadUrl.lowercase().contains(".jar") -> ExtensionFormat.JAR_APK
-            else -> detectFormatFromUrl(downloadUrl) ?: ExtensionFormat.JS_PLUGIN
+            runtimeHint == "wasm" || lowerDl.endsWith(".ewasm") -> ExtensionFormat.EWASM
+            lowerDl.endsWith(".eapk") -> ExtensionFormat.EAPK
+            lowerDl.endsWith(".arch") || listKey == "modules" -> ExtensionFormat.ARCH
+            isEchoIndexEntry -> ExtensionFormat.ECHO_INDEX
+            lowerDl.endsWith(".js") || listKey == "plugins" -> ExtensionFormat.JS_PLUGIN
+            lowerDl.endsWith(".apk") || lowerDl.endsWith(".jar") -> ExtensionFormat.JAR_APK
+            downloadUrl.contains("api.github.com/repos/") || downloadUrl.contains("/releases") -> ExtensionFormat.ECHO_INDEX
+            else -> detectFormatFromUrl(downloadUrl) ?: ExtensionFormat.ECHO_INDEX
         }
+
+        // If `url` is a plain website homepage with NO updateUrl and NO file extension, flag honestly instead of pretending it's a JS plugin!
+        val isWebsiteOnly = format == ExtensionFormat.ECHO_INDEX &&
+            explicitUpdateUrl == null &&
+            explicitDownloadUrl == null &&
+            !downloadUrl.contains("github.com")
 
         val features = (obj["features"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
         val requiresAttestation = features.any { it.contains("appAttestation", ignoreCase = true) }
         val perms = extractPermissions(obj["permissions"])
 
-        val compat = if (requiresAttestation) {
-            CompatibilityStatus.UNSUPPORTED_ATTESTATION
-        } else {
-            CompatibilityStatus.COMPATIBLE
+        val compat = when {
+            requiresAttestation -> CompatibilityStatus.UNSUPPORTED_ATTESTATION
+            isWebsiteOnly -> CompatibilityStatus.INCOMPATIBLE_API
+            else -> CompatibilityStatus.COMPATIBLE
         }
-        val compatNote = if (requiresAttestation) {
-            "Requires appAttestation@1 hardware proof bound to the original host app; cannot be verified in Day Play."
-        } else {
-            null
+        val compatNote = when {
+            requiresAttestation -> "Requires appAttestation@1 hardware proof bound to the original host app; cannot be verified in Day Play."
+            isWebsiteOnly -> "Entry points to a website homepage ($downloadUrl) with no downloadable release URL."
+            isEchoIndexEntry -> "Resolves latest .ewasm / .eapk asset from GitHub Releases on install."
+            else -> null
         }
 
         val tags = (obj["tags"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
@@ -340,10 +352,13 @@ object RepoParser {
             version = version,
             versionCode = versionCode,
             format = format,
+            role = role,
             repoId = repoId,
             repoName = repoName,
             downloadUrl = downloadUrl,
-            description = obj.str("description").orEmpty(),
+            homepageUrl = homepageUrl,
+            updateUrl = explicitUpdateUrl,
+            description = description,
             author = author,
             iconUrl = obj.str("icon")?.let { resolveRelative(baseUrl, it) }
                 ?: obj.str("iconUrl")?.let { resolveRelative(baseUrl, it) },
@@ -356,23 +371,21 @@ object RepoParser {
         )
     }
 
-    private fun extractPermissions(el: JsonElement?): List<String> {
-        return when (el) {
-            is JsonArray -> el.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-            is JsonObject -> buildList {
-                el.forEach { (k, v) ->
-                    when (v) {
-                        is JsonArray -> {
-                            val items = v.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-                            if (items.isNotEmpty()) add("$k:${items.joinToString(",")}")
-                        }
-                        is JsonPrimitive -> if (v.booleanOrNull == true) add(k)
-                        else -> Unit
+    private fun extractPermissions(el: JsonElement?): List<String> = when (el) {
+        is JsonArray -> el.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+        is JsonObject -> buildList {
+            el.forEach { (k, v) ->
+                when (v) {
+                    is JsonArray -> {
+                        val items = v.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                        if (items.isNotEmpty()) add("$k:${items.joinToString(",")}")
                     }
+                    is JsonPrimitive -> if (v.booleanOrNull == true) add(k)
+                    else -> Unit
                 }
             }
-            else -> emptyList()
         }
+        else -> emptyList()
     }
 
     fun detectFormatFromUrl(url: String): ExtensionFormat? {
@@ -394,13 +407,11 @@ object RepoParser {
         return runCatching { URI(baseUrl).resolve(target).toString() }.getOrDefault(target)
     }
 
-    private fun inferTitleFromUrl(url: String): String {
-        return runCatching {
-            val uri = URI(url)
-            val seg = uri.path.trim('/').split('/').filter { it.isNotBlank() && it != "raw" && it != "main" && it != "master" }
-            seg.lastOrNull()?.substringBeforeLast('.') ?: uri.host ?: "Repository"
-        }.getOrDefault("Repository")
-    }
+    private fun inferTitleFromUrl(url: String): String = runCatching {
+        val uri = URI(url)
+        val seg = uri.path.trim('/').split('/').filter { it.isNotBlank() && it != "raw" && it != "main" && it != "master" }
+        seg.lastOrNull()?.substringBeforeLast('.') ?: uri.host ?: "Repository"
+    }.getOrDefault("Repository")
 
     private fun ok(
         repoName: String?,

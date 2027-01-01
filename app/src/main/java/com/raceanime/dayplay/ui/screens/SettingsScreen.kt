@@ -70,8 +70,15 @@ fun SettingsScreen(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onClose) { Icon(Icons.Rounded.ArrowBack, "Back") }
-            Text("Settings", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+            IconButton(onClick = onClose) {
+                Icon(Icons.Rounded.ArrowBack, "Back", tint = MaterialTheme.colorScheme.onBackground)
+            }
+            Text(
+                "Settings",
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+                fontWeight = FontWeight.Bold,
+            )
         }
 
         LazyColumn(
@@ -124,14 +131,14 @@ fun SettingsScreen(
             }
             item {
                 SectionCard("Self-Hosted Music Servers (${servers.size})", trailing = {
-                    IconButton(onClick = { showAddServer = true }) { Icon(Icons.Rounded.Add, "Add Server") }
+                    IconButton(onClick = { showAddServer = true }) { Icon(Icons.Rounded.Add, "Add Server", tint = MaterialTheme.colorScheme.onSurface) }
                 }) {
-                    if (servers.isEmpty()) Text("Subsonic, OpenSubsonic, Navidrome, Jellyfin, Emby, Plex, Ampache", color = DayPlayColors.TextSecondary, style = MaterialTheme.typography.bodyMedium)
+                    if (servers.isEmpty()) Text("Subsonic, OpenSubsonic, Navidrome, Jellyfin, Emby, Plex, Ampache", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                     servers.forEach { s ->
                         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(s.name, fontWeight = FontWeight.Medium)
-                                Text("${s.kind.label} • ${s.baseUrl}", style = MaterialTheme.typography.labelSmall, color = DayPlayColors.TextSecondary)
+                                Text(s.name, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
+                                Text("${s.kind.label} • ${s.baseUrl}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             IconButton(onClick = { app.store.removeServer(s.id); app.registry.rebuildProviderList() }) {
                                 Icon(Icons.Rounded.Delete, "Remove", tint = DayPlayColors.Danger)
@@ -142,11 +149,11 @@ fun SettingsScreen(
             }
             item {
                 SectionCard("Radio M3U Playlists (${radioFeeds.size})", trailing = {
-                    IconButton(onClick = { showAddRadio = true }) { Icon(Icons.Rounded.Add, "Add Radio M3U") }
+                    IconButton(onClick = { showAddRadio = true }) { Icon(Icons.Rounded.Add, "Add Radio M3U", tint = MaterialTheme.colorScheme.onSurface) }
                 }) {
                     radioFeeds.forEach { u ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(u, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+                            Text(u, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
                             IconButton(onClick = { app.store.removeRadioFeed(u) }) { Icon(Icons.Rounded.Delete, "Remove", tint = DayPlayColors.Danger) }
                         }
                     }
@@ -154,11 +161,11 @@ fun SettingsScreen(
             }
             item {
                 SectionCard("Podcast RSS Feeds (${podcastFeeds.size})", trailing = {
-                    IconButton(onClick = { showAddPodcast = true }) { Icon(Icons.Rounded.Add, "Add RSS") }
+                    IconButton(onClick = { showAddPodcast = true }) { Icon(Icons.Rounded.Add, "Add RSS", tint = MaterialTheme.colorScheme.onSurface) }
                 }) {
                     podcastFeeds.forEach { u ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(u, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+                            Text(u, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
                             IconButton(onClick = { app.store.removePodcastFeed(u) }) { Icon(Icons.Rounded.Delete, "Remove", tint = DayPlayColors.Danger) }
                         }
                     }
@@ -166,11 +173,11 @@ fun SettingsScreen(
             }
             item {
                 SectionCard("Custom Scrapers (${scrapers.size})", trailing = {
-                    IconButton(onClick = { showAddScraper = true }) { Icon(Icons.Rounded.Add, "Add Scraper") }
+                    IconButton(onClick = { showAddScraper = true }) { Icon(Icons.Rounded.Add, "Add Scraper", tint = MaterialTheme.colorScheme.onSurface) }
                 }) {
                     scrapers.forEach { sc ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(sc.name, modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
+                            Text(sc.name, modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
                             IconButton(onClick = { app.store.removeScraper(sc.id); app.registry.rebuildProviderList() }) {
                                 Icon(Icons.Rounded.Delete, "Remove", tint = DayPlayColors.Danger)
                             }
@@ -180,11 +187,11 @@ fun SettingsScreen(
             }
             item {
                 SectionCard("About & Open-Source Licenses") {
-                    Text("Day Play v${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_SHA.take(7)})", fontWeight = FontWeight.SemiBold)
+                    Text("Day Play v${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_SHA.take(7)})", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
                     Text(
                         "Package: com.raceanime.dayplay\nLicense: GPL-3.0\nEcho Host SDK: ${BuildConfig.ECHO_HOST_VERSION} • Legacy SDK: ${BuildConfig.ECHO_COMMON_VERSION}\nSee CREDITS.md in repository for upstream attributions.",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = DayPlayColors.TextSecondary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }

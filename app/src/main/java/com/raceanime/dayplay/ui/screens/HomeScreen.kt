@@ -16,7 +16,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -37,8 +39,10 @@ import androidx.compose.ui.unit.dp
 import com.raceanime.dayplay.DayPlayApp
 import com.raceanime.dayplay.core.model.AppMode
 import com.raceanime.dayplay.core.model.FeedItem
+import com.raceanime.dayplay.core.model.ProviderCapability
 import com.raceanime.dayplay.core.model.Shelf
 import com.raceanime.dayplay.core.provider.HomeProvider
+import com.raceanime.dayplay.core.provider.SearchProvider
 import com.raceanime.dayplay.ui.components.ModeTogglePill
 import com.raceanime.dayplay.ui.components.ShelfSection
 import com.raceanime.dayplay.ui.components.SourceSwitcherBar
@@ -51,19 +55,34 @@ fun HomeScreen(
     mode: AppMode,
     onModeChange: (AppMode) -> Unit,
     onOpenSettings: () -> Unit,
+    onSearchInProvider: (String) -> Unit,
     onItemClick: (FeedItem) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val allProviders by app.registry.providers.collectAsState()
-    val homeProviders = remember(allProviders) { allProviders.filterIsInstance<HomeProvider>() }
-    var selectedProviderId by remember { mutableStateOf(homeProviders.firstOrNull()?.id ?: "ytmusic") }
+    // Include ALL enabled playable media providers (built-ins + installed extensions + servers), excluding utility-only plugins
+    val playableProviders = remember(allProviders) {
+        allProviders.filter { p ->
+            (p is HomeProvider && ProviderCapability.HOME in p.capabilities) ||
+                (p is SearchProvider && ProviderCapability.TRACK in p.capabilities)
+        }
+    }
+    var selectedProviderId by remember { mutableStateOf(playableProviders.firstOrNull()?.id ?: "ytmusic") }
     var shelves by remember { mutableStateOf<List<Shelf>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
+    val selectedProvider = playableProviders.firstOrNull { it.id == selectedProviderId } ?: playableProviders.firstOrNull()
+
     suspend fun loadSelected(forceRefresh: Boolean = false) {
-        val provider = homeProviders.firstOrNull { it.id == selectedProviderId } ?: homeProviders.firstOrNull() ?: return
+        val provider = selectedProvider ?: return
         selectedProviderId = provider.id
+        if (provider !is HomeProvider || ProviderCapability.HOME !in provider.capabilities) {
+            shelves = emptyList()
+            error = null
+            loading = false
+            return
+        }
         loading = true
         error = null
         runCatching { provider.loadHome(cursor = if (forceRefresh) "refresh" else null) }
@@ -72,7 +91,7 @@ fun HomeScreen(
         loading = false
     }
 
-    LaunchedEffect(selectedProviderId, homeProviders.size) {
+    LaunchedEffect(selectedProviderId, playableProviders.size) {
         loadSelected(false)
     }
 
@@ -89,15 +108,16 @@ fun HomeScreen(
                 Text(
                     "Day Play",
                     style = MaterialTheme.typography.headlineMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
                     fontWeight = FontWeight.Bold,
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     ModeTogglePill(mode = mode, onModeChange = onModeChange)
                     IconButton(onClick = { scope.launch { loadSelected(true) } }, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh")
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = MaterialTheme.colorScheme.onBackground)
                     }
                     IconButton(onClick = onOpenSettings, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Rounded.Settings, contentDescription = "Settings")
+                        Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = MaterialTheme.colorScheme.onBackground)
                     }
                 }
             }
@@ -105,8 +125,8 @@ fun HomeScreen(
 
         item {
             SourceSwitcherBar(
-                providers = homeProviders,
-                selectedId = selectedProviderId,
+                providers = playableProviders,
+                selectedId = selectedProvider?.id ?: selectedProviderId,
                 onSelect = { selectedProviderId = it },
             )
             Spacer(Modifier.height(10.dp))
@@ -120,21 +140,35 @@ fun HomeScreen(
             }
         } else if (error != null) {
             item {
-                Column(modifier = Modifier.padding(24.dp)) {
+                Column(modifier = Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Could not load feed", style = MaterialTheme.typography.titleMedium, color = DayPlayColors.Danger)
-                    Spacer(Modifier.height(4.dp))
-                    Text(error.orEmpty(), style = MaterialTheme.typography.bodyMedium, color = DayPlayColors.TextSecondary)
+                    Text(error.orEmpty(), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Button(onClick = { scope.launch { loadSelected(true) } }) { Text("Retry") }
+                }
+            }
+        } else if (shelves.isEmpty() && selectedProvider != null && selectedProvider !is HomeProvider) {
+            item {
+                Column(modifier = Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(selectedProvider.name, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onBackground)
+                    Text(
+                        "This source doesn't publish a Home feed, or requires a search query.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Button(onClick = { onSearchInProvider(selectedProvider.id) }) {
+                        Icon(Icons.Rounded.Search, contentDescription = null)
+                        Text("  Search in ${selectedProvider.name}")
+                    }
                 }
             }
         } else if (shelves.isEmpty()) {
             item {
-                Column(modifier = Modifier.padding(24.dp)) {
-                    Text("No items yet", style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.height(4.dp))
+                Column(modifier = Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("No items yet", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onBackground)
                     Text(
-                        "Try switching sources above, scanning Local Audio, or adding extensions / servers in the Extensions tab.",
+                        "Try switching sources above, scanning Local Audio, or installing verified extensions.",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = DayPlayColors.TextSecondary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }

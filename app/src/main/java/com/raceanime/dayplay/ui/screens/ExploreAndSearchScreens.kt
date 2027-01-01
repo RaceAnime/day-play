@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -34,6 +35,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,6 +49,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.raceanime.dayplay.DayPlayApp
 import com.raceanime.dayplay.core.model.FeedItem
+import com.raceanime.dayplay.core.model.ProviderCapability
 import com.raceanime.dayplay.core.model.SearchGroup
 import com.raceanime.dayplay.core.model.SourceCategory
 import com.raceanime.dayplay.core.model.Track
@@ -64,7 +67,17 @@ fun ExploreSourcesScreen(
     onOpenSource: (MusicProvider) -> Unit,
 ) {
     val providers by app.registry.providers.collectAsState()
-    val grouped = remember(providers) { providers.groupBy { it.category } }
+    val playable = remember(providers) {
+        providers.filter { p ->
+            ProviderCapability.HOME in p.capabilities ||
+                ProviderCapability.SEARCH in p.capabilities ||
+                ProviderCapability.TRACK in p.capabilities
+        }
+    }
+    val utilities = remember(providers, playable) {
+        providers.filter { it !in playable }
+    }
+    val grouped = remember(playable) { playable.groupBy { it.category } }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().statusBarsPadding(),
@@ -72,11 +85,16 @@ fun ExploreSourcesScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            Text("Browse Sources", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
             Text(
-                "Tap any built-in provider, extension, server, addon, radio, or scraper to explore its feed.",
+                "Browse Sources",
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                "Tap any playable source or installed extension to search and browse its catalog.",
                 style = MaterialTheme.typography.bodyMedium,
-                color = DayPlayColors.TextSecondary,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         grouped.forEach { (category, list) ->
@@ -84,28 +102,53 @@ fun ExploreSourcesScreen(
                 Text(category.label, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
             }
             items(list, key = { it.id }) { p ->
-                GlassCard(
-                    modifier = Modifier.fillMaxWidth().clickable { onOpenSource(p) },
-                    shape = RoundedCornerShape(18.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Icons.Rounded.Extension, contentDescription = null, tint = DayPlayColors.Accent, modifier = Modifier.size(28.dp))
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(p.name, style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                p.description.ifBlank { p.capabilities.joinToString(" • ") { it.name.lowercase() } },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = DayPlayColors.TextSecondary,
-                                maxLines = 2,
-                            )
-                        }
-                        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = DayPlayColors.TextSecondary)
-                    }
-                }
+                SourceRowCard(p, isUtility = false, onClick = { onOpenSource(p) })
+            }
+        }
+        if (utilities.isNotEmpty()) {
+            item {
+                Spacer(Modifier.height(6.dp))
+                Text("Utility Extensions (Lyrics / Trackers / Addons)", style = MaterialTheme.typography.titleMedium, color = DayPlayColors.Teal)
+            }
+            items(utilities, key = { "util_${it.id}" }) { p ->
+                SourceRowCard(p, isUtility = true, onClick = {})
+            }
+        }
+    }
+}
+
+@Composable
+private fun SourceRowCard(
+    p: MusicProvider,
+    isUtility: Boolean,
+    onClick: () -> Unit,
+) {
+    GlassCard(
+        modifier = Modifier.fillMaxWidth().clickable(enabled = !isUtility) { onClick() },
+        shape = RoundedCornerShape(18.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                if (isUtility) Icons.Rounded.Extension else Icons.Rounded.MusicNote,
+                contentDescription = null,
+                tint = if (isUtility) DayPlayColors.Teal else MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(28.dp),
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(p.name, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+                Text(
+                    p.description.ifBlank { p.capabilities.joinToString(" • ") { it.name.lowercase() } },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                )
+            }
+            if (!isUtility) {
+                Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
@@ -114,6 +157,7 @@ fun ExploreSourcesScreen(
 @Composable
 fun SearchScreen(
     app: DayPlayApp,
+    initialProviderId: String? = null,
     onItemClick: (FeedItem) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -122,10 +166,14 @@ fun SearchScreen(
 
     var query by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf<SourceCategory?>(null) }
-    var selectedProviderId by remember { mutableStateOf<String?>(null) }
+    var selectedProviderId by remember { mutableStateOf(initialProviderId) }
     var groups by remember { mutableStateOf<List<SearchGroup>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
     var searchJob by remember { mutableStateOf<Job?>(null) }
+
+    LaunchedEffect(initialProviderId) {
+        if (initialProviderId != null) selectedProviderId = initialProviderId
+    }
 
     fun triggerSearch() {
         val q = query.trim()
@@ -144,19 +192,24 @@ fun SearchScreen(
     ) {
         item {
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                Text("Search", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    "Search",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    fontWeight = FontWeight.Bold,
+                )
                 Spacer(Modifier.height(10.dp))
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
                     modifier = Modifier.fillMaxWidth(),
                     shape = CircleShape,
-                    placeholder = { Text("Search songs, artists, albums, radio…") },
-                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                    placeholder = { Text("Search songs, artists, albums, radio…", color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
                     trailingIcon = {
                         if (query.isNotEmpty()) {
                             IconButton(onClick = { searchJob?.cancel(); query = ""; groups = emptyList(); searching = false }) {
-                                Icon(Icons.Rounded.Close, contentDescription = "Clear")
+                                Icon(Icons.Rounded.Close, contentDescription = "Clear", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     },
@@ -167,7 +220,6 @@ fun SearchScreen(
             }
         }
 
-        // Category filters
         item {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
@@ -190,7 +242,6 @@ fun SearchScreen(
             }
         }
 
-        // Single-provider chips
         item {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
@@ -209,7 +260,7 @@ fun SearchScreen(
         if (searching) {
             item {
                 Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                 }
             }
         }
@@ -225,7 +276,7 @@ fun SearchScreen(
                         Text(
                             group.error ?: "${group.items.size} • ${group.durationMs}ms",
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (group.error != null) DayPlayColors.Danger else DayPlayColors.TextSecondary,
+                            color = if (group.error != null) DayPlayColors.Danger else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }

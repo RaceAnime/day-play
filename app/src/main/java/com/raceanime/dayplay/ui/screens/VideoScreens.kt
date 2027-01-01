@@ -127,15 +127,22 @@ fun VideoHomeScreen(
     val settings by app.store.settings.collectAsState()
     val showShorts = (settings["video.show_shorts"] ?: "false").toBooleanStrictOrNull() ?: false
     var videos by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
-    var loading by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf<String?>(null) }
 
     suspend fun load() {
         loading = true
-        videos = app.videoProvider.loadHomeFeed(showShorts)
+        error = null
+        app.videoProvider.loadHomeFeedResult(showShorts)
+            .onSuccess { videos = it }
+            .onFailure {
+                videos = emptyList()
+                error = it.message ?: "Failed to load YouTube video feed"
+            }
         loading = false
     }
 
-    LaunchedEffect(showShorts) { load() }
+    LaunchedEffect(mode, showShorts) { load() }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().statusBarsPadding(),
@@ -147,14 +154,19 @@ fun VideoHomeScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text("Day Play", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    "Day Play",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    fontWeight = FontWeight.Bold,
+                )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     ModeTogglePill(mode = mode, onModeChange = onModeChange)
                     IconButton(onClick = { scope.launch { load() } }, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh")
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = MaterialTheme.colorScheme.onBackground)
                     }
                     IconButton(onClick = onOpenSettings, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Rounded.Settings, contentDescription = "Settings")
+                        Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = MaterialTheme.colorScheme.onBackground)
                     }
                 }
             }
@@ -165,7 +177,7 @@ fun VideoHomeScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Video Feed", style = MaterialTheme.typography.titleMedium)
+                Text("Video Feed", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onBackground)
                 FilterChip(
                     selected = showShorts,
                     onClick = { app.store.setSetting("video.show_shorts", (!showShorts).toString()) },
@@ -175,17 +187,29 @@ fun VideoHomeScreen(
         }
         if (loading) {
             item {
-                Box(modifier = Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(48.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                    Text("Loading YouTube feed…", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        } else if (error != null) {
+            item {
+                Column(modifier = Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Could not load Video Feed", style = MaterialTheme.typography.titleMedium, color = DayPlayColors.Danger)
+                    Text(error.orEmpty(), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                    Button(onClick = { scope.launch { load() } }) { Text("Retry") }
                 }
             }
         } else if (videos.isEmpty()) {
             item {
-                Text(
-                    "No videos loaded. Pull/tap refresh or search in the Search tab.",
-                    color = DayPlayColors.TextSecondary,
-                    modifier = Modifier.padding(24.dp),
-                )
+                Column(modifier = Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("No videos returned.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Button(onClick = { scope.launch { load() } }) { Text("Retry") }
+                }
             }
         } else {
             items(videos, key = { it.id }) { v ->

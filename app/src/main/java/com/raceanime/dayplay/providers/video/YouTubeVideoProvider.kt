@@ -71,15 +71,43 @@ class YouTubeVideoProvider(
 
     val isSignedIn: Boolean get() = googleCookieHeader() != null
 
-    suspend fun loadHomeFeed(showShorts: Boolean): List<VideoItem> = withContext(Dispatchers.IO) {
-        val body = buildJsonObject {
-            putWebContext()
-            put("browseId", "FEwhat_to_watch")
+    suspend fun loadHomeFeed(showShorts: Boolean): List<VideoItem> =
+        loadHomeFeedResult(showShorts).getOrDefault(emptyList())
+
+    suspend fun loadHomeFeedResult(showShorts: Boolean): Result<List<VideoItem>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val collected = mutableListOf<VideoItem>()
+            // 1. Try personalized FEwhat_to_watch first (works great when signed in)
+            val body = buildJsonObject {
+                putWebContext()
+                put("browseId", "FEwhat_to_watch")
+            }
+            val root = post("https://www.youtube.com/youtubei/v1/browse?prettyPrint=false", body)
+            if (root != null) {
+                collected += extractVideoRenderers(root)
+            }
+            // 2. Signed-out FEwhat_to_watch returns 0 videoRenderers on YouTube Web — fall back to real live queries
+            if (collected.isEmpty()) {
+                val fallbackQueries = listOf("popular music videos 2026", "trending videos today")
+                for (q in fallbackQueries) {
+                    val searchBody = buildJsonObject {
+                        putWebContext()
+                        put("query", q)
+                    }
+                    val sRoot = post("https://www.youtube.com/youtubei/v1/search?prettyPrint=false", searchBody)
+                    if (sRoot != null) {
+                        collected += extractVideoRenderers(sRoot)
+                    }
+                    if (collected.size >= 18) break
+                }
+            }
+            val distinct = collected.distinctBy { it.id }
+            val filtered = if (showShorts) distinct else distinct.filterNot { it.isShort }
+            if (filtered.isEmpty()) {
+                error("YouTube returned 0 video items (signed-out feed empty and fallback search returned no videoRenderers).")
+            }
+            filtered
         }
-        val root = post("https://www.youtube.com/youtubei/v1/browse?prettyPrint=false", body)
-            ?: return@withContext emptyList()
-        val videos = extractVideoRenderers(root)
-        if (showShorts) videos else videos.filterNot { it.isShort }
     }
 
     suspend fun searchVideos(query: String, showShorts: Boolean): List<VideoItem> = withContext(Dispatchers.IO) {

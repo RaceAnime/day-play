@@ -37,6 +37,25 @@ class CoreMusicTests {
         assertEquals(1, archRes.extensions.size)
         assertEquals(ExtensionFormat.ARCH, archRes.extensions[0].format)
         assertEquals(CompatibilityStatus.UNSUPPORTED_ATTESTATION, archRes.extensions[0].compatibility)
+
+        // Real echo_extensions.json array format: `url` is homepage, `updateUrl` is releases endpoint
+        val echoIndex = """
+            [
+              {"id":"artistgrid","type":"music","name":"ArtistGrid","subtitle":"ArtistGrid Extension","iconUrl":"https://example.com/i.png","url":"https://artistgrid.cx","updateUrl":"https://api.github.com/repos/kadirmetin/echo-artistgrid-extension/releases/latest"},
+              {"id":"discordrpc","type":"tracker","name":"Discord RPC","subtitle":"Rich Presence","url":"https://discord.com","updateUrl":"https://api.github.com/repos/brahmkshatriya/echo-discord/releases/latest"},
+              {"id":"better_lyrics","type":"lyrics","name":"Better Lyrics","subtitle":"Synced lyrics","url":"https://github.com/saizenasato/echo-betterlyrics-extension","updateUrl":"https://api.github.com/repos/saizenasato/echo-betterlyrics-extension/releases/latest"}
+            ]
+        """.trimIndent()
+        val idxRes = RepoParser.parse("in", "https://raw.githubusercontent.com/itsmechinmoy/echo-extensions/main/echo_extensions.json", "r3", echoIndex, 200, "text/plain")
+        assertEquals(3, idxRes.extensions.size)
+        assertEquals(ExtensionFormat.ECHO_INDEX, idxRes.extensions[0].format)
+        assertEquals("https://api.github.com/repos/kadirmetin/echo-artistgrid-extension/releases/latest", idxRes.extensions[0].downloadUrl)
+        assertEquals("https://artistgrid.cx", idxRes.extensions[0].homepageUrl)
+        assertEquals(com.raceanime.dayplay.core.repo.ExtensionRole.MUSIC, idxRes.extensions[0].role)
+        assertEquals(com.raceanime.dayplay.core.repo.ExtensionRole.TRACKER, idxRes.extensions[1].role)
+        assertEquals(com.raceanime.dayplay.core.repo.ExtensionRole.LYRICS, idxRes.extensions[2].role)
+        assertEquals("ArtistGrid Extension", idxRes.extensions[0].description)
+        assertEquals("latest", idxRes.extensions[0].version)
     }
 
     @Test

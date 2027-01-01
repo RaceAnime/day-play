@@ -41,10 +41,12 @@ import androidx.compose.material.icons.rounded.Subscriptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -82,13 +84,16 @@ fun GlassCard(
     shape: RoundedCornerShape = RoundedCornerShape(22.dp),
     content: @Composable () -> Unit,
 ) {
+    val contentColor = MaterialTheme.colorScheme.onSurface
     Box(
         modifier = modifier
             .clip(shape)
             .background(DayPlayColors.GlassFill)
             .border(1.dp, DayPlayColors.GlassBorder, shape),
     ) {
-        content()
+        CompositionLocalProvider(LocalContentColor provides contentColor) {
+            content()
+        }
     }
 }
 
@@ -98,32 +103,38 @@ fun AmbientBackdrop(
     oledBlack: Boolean,
     content: @Composable () -> Unit,
 ) {
-    Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        if (!oledBlack && !artworkUrl.isNullOrBlank()) {
-            AsyncImage(
-                model = artworkUrl,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize().blur(72.dp),
-                alpha = 0.28f,
-            )
-        }
-        if (!oledBlack) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                DayPlayColors.Accent.copy(alpha = 0.10f),
-                                Color.Transparent,
-                                MaterialTheme.colorScheme.background.copy(alpha = 0.92f),
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background,
+        contentColor = MaterialTheme.colorScheme.onBackground,
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            if (!oledBlack && !artworkUrl.isNullOrBlank()) {
+                AsyncImage(
+                    model = artworkUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize().blur(72.dp),
+                    alpha = 0.28f,
+                )
+            }
+            if (!oledBlack) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+                                    Color.Transparent,
+                                    MaterialTheme.colorScheme.background.copy(alpha = 0.92f),
+                                ),
                             ),
                         ),
-                    ),
-            )
+                )
+            }
+            content()
         }
-        content()
     }
 }
 
@@ -148,7 +159,7 @@ fun ModeTogglePill(
                 animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                 label = "mode_pill",
             )
-            val fg = if (selected) MaterialTheme.colorScheme.onPrimary else DayPlayColors.TextSecondary
+            val fg = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
             Row(
                 modifier = Modifier
                     .heightIn(min = 40.dp)
@@ -186,6 +197,7 @@ fun SourceSwitcherBar(
             Surface(
                 shape = CircleShape,
                 color = if (selected) MaterialTheme.colorScheme.primaryContainer else DayPlayColors.GlassFill,
+                contentColor = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier
                     .heightIn(min = 40.dp)
                     .border(
@@ -200,7 +212,7 @@ fun SourceSwitcherBar(
                     Text(
                         text = p.name,
                         style = MaterialTheme.typography.labelLarge,
-                        color = if (selected) MaterialTheme.colorScheme.primary else DayPlayColors.TextPrimary,
+                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                     )
                 }
@@ -232,6 +244,7 @@ fun FloatingBottomNav(
                 val isSelected = selected == tab
                 val label = if (mode == AppMode.VIDEO && tab == DayPlayTab.EXPLORE) "Subs" else tab.label
                 val icon = if (mode == AppMode.VIDEO && tab == DayPlayTab.EXPLORE) Icons.Rounded.Subscriptions else tab.icon
+                val tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -246,13 +259,13 @@ fun FloatingBottomNav(
                     Icon(
                         imageVector = icon,
                         contentDescription = label,
-                        tint = if (isSelected) MaterialTheme.colorScheme.primary else DayPlayColors.TextSecondary,
+                        tint = tint,
                         modifier = Modifier.size(22.dp),
                     )
                     Text(
                         text = label,
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (isSelected) MaterialTheme.colorScheme.primary else DayPlayColors.TextSecondary,
+                        color = tint,
                         maxLines = 1,
                     )
                 }
@@ -303,17 +316,23 @@ fun MiniPlayerBar(
                         modifier = Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)).background(DayPlayColors.SurfaceHigh),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = DayPlayColors.Accent)
+                        Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                     }
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(track.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        track.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                     Text(
                         listOfNotNull(track.artist.takeIf { it.isNotBlank() }, state.activeStream?.qualityLabel?.takeIf { it.isNotBlank() })
                             .joinToString(" • "),
                         style = MaterialTheme.typography.bodyMedium,
-                        color = DayPlayColors.TextSecondary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -322,10 +341,15 @@ fun MiniPlayerBar(
                     Icon(
                         if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = "Play/Pause",
+                        tint = MaterialTheme.colorScheme.onSurface,
                     )
                 }
                 IconButton(onClick = onNext, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.Rounded.SkipNext, contentDescription = "Next")
+                    Icon(
+                        Icons.Rounded.SkipNext,
+                        contentDescription = "Next",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                    )
                 }
             }
             LinearProgressIndicator(
@@ -365,16 +389,23 @@ fun TrackRow(
                 modifier = Modifier.size(48.dp).clip(RoundedCornerShape(10.dp)).background(DayPlayColors.SurfaceHigh),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = DayPlayColors.Accent)
+                Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
             }
         }
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(track.title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                track.title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             Text(
                 listOf(track.artist, track.album).filter { it.isNotBlank() }.joinToString(" • "),
                 style = MaterialTheme.typography.bodyMedium,
-                color = DayPlayColors.TextSecondary,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -404,6 +435,7 @@ fun ShelfSection(
         Text(
             text = shelf.title,
             style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.onBackground,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
         )
         if (shelf.style == ShelfStyle.LIST_ROWS) {
@@ -441,7 +473,7 @@ fun ShelfSection(
                                 Icon(
                                     Icons.Rounded.MusicNote,
                                     contentDescription = null,
-                                    tint = DayPlayColors.Accent,
+                                    tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.align(Alignment.Center).size(36.dp),
                                 )
                             }
@@ -460,9 +492,22 @@ fun ShelfSection(
                             }
                         }
                         Spacer(Modifier.height(6.dp))
-                        Text(item.title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            item.title,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                         if (item.subtitle.isNotBlank()) {
-                            Text(item.subtitle, style = MaterialTheme.typography.bodyMedium, color = DayPlayColors.TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                item.subtitle,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }

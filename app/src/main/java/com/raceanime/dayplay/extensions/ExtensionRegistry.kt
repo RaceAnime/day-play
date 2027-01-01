@@ -2,6 +2,7 @@ package com.raceanime.dayplay.extensions
 
 import android.content.Context
 import android.net.Uri
+import com.raceanime.dayplay.BuildConfig
 import com.raceanime.dayplay.core.extras.LyricsAggregator
 import com.raceanime.dayplay.core.model.CanvasInfo
 import com.raceanime.dayplay.core.model.LyricsResult
@@ -16,9 +17,9 @@ import com.raceanime.dayplay.core.provider.StreamAugmenterProvider
 import com.raceanime.dayplay.core.provider.TrackProvider
 import com.raceanime.dayplay.core.provider.TrackerProvider
 import com.raceanime.dayplay.core.repo.AvailableExtension
-import com.raceanime.dayplay.core.repo.CompatibilityStatus
 import com.raceanime.dayplay.core.repo.ExtensionFormat
 import com.raceanime.dayplay.core.repo.ExtensionRepo
+import com.raceanime.dayplay.core.repo.ExtensionRole
 import com.raceanime.dayplay.core.repo.InstalledExtension
 import com.raceanime.dayplay.core.repo.RepoFetchDiagnostic
 import com.raceanime.dayplay.core.repo.RepoParser
@@ -43,10 +44,29 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.util.UUID
+
+/**
+ * Rich install failure carrying exact URL, HTTP status, headers, and body snippet
+ * for the tappable error/debug dialog in ExtensionsScreen.
+ */
+class InstallFailureException(
+    val url: String,
+    val httpStatus: Int? = null,
+    val contentType: String? = null,
+    val headersSummary: String = "",
+    val bodySnippet: String = "",
+    message: String,
+) : Exception(message)
 
 /**
  * Central orchestrator unifying built-in sources, servers, Stremio addons, radio, podcasts,
@@ -61,7 +81,12 @@ class ExtensionRegistry(
     private val archLoader: ArchiveTuneArchLoader,
     private val lyricsAggregator: LyricsAggregator,
 ) {
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val extDir = File(context.filesDir, "extensions").apply { mkdirs() }
+    private val noRedirectClient = httpClient.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
 
     val localAudio = LocalAudioProvider(context)
     val youtubeMusic = YouTubeMusicProvider(httpClient)
@@ -80,14 +105,40 @@ class ExtensionRegistry(
     val pendingPermissionExt: StateFlow<InstalledExtension?> = _pendingPermissionExt.asStateFlow()
 
     suspend fun initialize() {
+        purgeBrokenInstalls()
         rebuildProviderList()
-        // Reload all enabled installed extensions
         for (ext in store.installedExtensions.value) {
             if (ext.enabled) {
                 runCatching { activateExtension(ext) }
             }
         }
         rebuildProviderList()
+    }
+
+    /**
+     * Removes any stale/stubbed/HTML installs saved by earlier buggy builds (e.g. website HTML
+     * saved as `.js` plugins) so Installed only contains real, verified packages.
+     */
+    fun purgeBrokenInstalls(): Int {
+        var removed = 0
+        val current = store.installedExtensions.value.toList()
+        for (ext in current) {
+            if (ext.format in setOf(ExtensionFormat.STREMIO, ExtensionFormat.RADIO_M3U, ExtensionFormat.PODCAST_RSS)) {
+                continue
+            }
+            val file = File(ext.filePath)
+            val isBroken = !file.exists() ||
+                file.length() == 0L ||
+                (ext.format in setOf(ExtensionFormat.EWASM, ExtensionFormat.EAPK, ExtensionFormat.ARCH, ExtensionFormat.JAR_APK) && !hasZipMagic(file)) ||
+                (ext.format == ExtensionFormat.JS_PLUGIN && looksLikeHtml(file))
+            if (isBroken) {
+                runCatching { file.delete() }
+                store.removeInstalledExtension(ext.id)
+                removed++
+            }
+        }
+        if (removed > 0) rebuildProviderList()
+        return removed
     }
 
     fun rebuildProviderList() {
@@ -115,6 +166,19 @@ class ExtensionRegistry(
 
     fun getProvider(id: String): MusicProvider? = _providers.value.firstOrNull { it.id == id }
 
+    fun providerForInstalled(ext: InstalledExtension): MusicProvider? {
+        val prefix = when (ext.format) {
+            ExtensionFormat.EWASM -> "ewasm_"
+            ExtensionFormat.EAPK -> "eapk_"
+            ExtensionFormat.JS_PLUGIN -> "js_"
+            ExtensionFormat.STREMIO -> "stremio_"
+            ExtensionFormat.ARCH -> "arch_"
+            else -> ""
+        }
+        return getProvider("$prefix${ext.id}")
+            ?: augmenters.firstOrNull { it.id == "arch_${ext.id}" }
+    }
+
     fun providersByCategory(cat: SourceCategory): List<MusicProvider> =
         _providers.value.filter { it.category == cat }
 
@@ -127,7 +191,8 @@ class ExtensionRegistry(
         for (candidate in candidates) {
             val req = Request.Builder()
                 .url(candidate)
-                .header("User-Agent", "DayPlay/1.0 (https://github.com/RaceAnime/day-play)")
+                .header("User-Agent", "DayPlay/${BuildConfig.VERSION_NAME} (Android)")
+                .header("Accept", "application/json, text/plain, */*")
                 .build()
             val result = runCatching {
                 httpClient.newCall(req).execute().use { resp ->
@@ -167,7 +232,6 @@ class ExtensionRegistry(
                 )
                 store.upsertRepo(repo)
                 store.replaceAvailableForRepo(repoId, result.extensions)
-                // If radio/podcast feed was added, also register URL
                 when (result.format) {
                     ExtensionFormat.RADIO_M3U -> store.addRadioFeed(result.diagnostic.resolvedUrl)
                     ExtensionFormat.PODCAST_RSS -> store.addPodcastFeed(result.diagnostic.resolvedUrl)
@@ -176,17 +240,20 @@ class ExtensionRegistry(
                 return@withContext result.diagnostic
             }
         }
-        val finalDiag = lastDiag ?: RepoFetchDiagnostic(
+        lastDiag ?: RepoFetchDiagnostic(
             timestampMs = System.currentTimeMillis(),
             input = rawInput,
             resolvedUrl = normalized,
             error = "Could not resolve any extensions from input",
         )
-        finalDiag
     }
 
     suspend fun syncRepo(repo: ExtensionRepo): RepoFetchDiagnostic = withContext(Dispatchers.IO) {
-        val req = Request.Builder().url(repo.resolvedUrl).header("User-Agent", "DayPlay/1.0").build()
+        val req = Request.Builder()
+            .url(repo.resolvedUrl)
+            .header("User-Agent", "DayPlay/${BuildConfig.VERSION_NAME} (Android)")
+            .header("Accept", "application/json, text/plain, */*")
+            .build()
         val parsed = runCatching {
             httpClient.newCall(req).execute().use { resp ->
                 RepoParser.parse(
@@ -210,6 +277,7 @@ class ExtensionRegistry(
             store.upsertRepo(
                 repo.copy(
                     name = parsed.repoName ?: repo.name,
+                    formatHint = parsed.format ?: repo.formatHint,
                     extensionCount = parsed.extensions.size,
                     lastSyncedMs = System.currentTimeMillis(),
                     lastError = null,
@@ -221,6 +289,111 @@ class ExtensionRegistry(
         parsed.diagnostic
     }
 
+    private data class ResolvedAsset(
+        val url: String,
+        val fileName: String,
+        val format: ExtensionFormat,
+        val version: String,
+    )
+
+    /**
+     * Resolves an Echo / GitHub Releases endpoint to a direct downloadable `.ewasm`, `.eapk`,
+     * `.arch`, or `.js` asset URL WITHOUT hitting rate-limited `api.github.com` first:
+     *   1. Follows redirect on `https://github.com/<owner>/<repo>/releases/latest` -> `<tag>`
+     *   2. Scrapes `https://github.com/<owner>/<repo>/releases/expanded_assets/<tag>`
+     *   3. Falls back to `api.github.com/repos/<owner>/<repo>/releases/latest` only if needed.
+     */
+    private fun resolveGitHubReleaseAsset(rawUrl: String): ResolvedAsset {
+        val slugMatch = Regex("""(?:api\.github\.com/repos/|github\.com/)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)""")
+            .find(rawUrl)
+            ?: throw InstallFailureException(
+                url = rawUrl,
+                message = "Could not extract GitHub repository slug from '$rawUrl'",
+            )
+        val slug = slugMatch.groupValues[1].removeSuffix(".git")
+        val latestUrl = "https://github.com/$slug/releases/latest"
+
+        // Step 1: Resolve latest tag via redirect (no API rate limit!)
+        val tagLocation = runCatching {
+            noRedirectClient.newCall(
+                Request.Builder().url(latestUrl).header("User-Agent", "DayPlay/${BuildConfig.VERSION_NAME} (Android)").build(),
+            ).execute().use { resp -> resp.header("Location").orEmpty() }
+        }.getOrDefault("")
+
+        if (tagLocation.contains("/releases/tag/")) {
+            val tag = tagLocation.substringAfter("/releases/tag/").substringBefore('?').substringBefore('/')
+            val expandedUrl = "https://github.com/$slug/releases/expanded_assets/$tag"
+            val html = runCatching {
+                httpClient.newCall(
+                    Request.Builder().url(expandedUrl).header("User-Agent", "DayPlay/${BuildConfig.VERSION_NAME} (Android)").build(),
+                ).execute().use { r -> if (r.isSuccessful) r.body.string() else "" }
+            }.getOrDefault("")
+
+            val hrefs = Regex("""href="(/[^"\s]+/releases/download/[^"\s]+)"""").findAll(html)
+                .map { "https://github.com" + it.groupValues[1] }
+                .toList()
+            pickBestAsset(hrefs, tag)?.let { return it }
+        }
+
+        // Step 2: Fallback to api.github.com JSON
+        val apiUrl = "https://api.github.com/repos/$slug/releases/latest"
+        httpClient.newCall(
+            Request.Builder()
+                .url(apiUrl)
+                .header("User-Agent", "DayPlay/${BuildConfig.VERSION_NAME} (Android)")
+                .header("Accept", "application/vnd.github+json")
+                .build(),
+        ).execute().use { resp ->
+            val headers = resp.headers.names().joinToString("\n") { "$it: ${resp.header(it)}" }.take(400)
+            val body = resp.body.string()
+            if (!resp.isSuccessful) {
+                throw InstallFailureException(
+                    url = if (tagLocation.isBlank()) apiUrl else latestUrl,
+                    httpStatus = resp.code,
+                    contentType = resp.header("Content-Type"),
+                    headersSummary = headers,
+                    bodySnippet = body.take(200),
+                    message = if (resp.code == 404) {
+                        "No GitHub release published for $slug yet."
+                    } else {
+                        "GitHub returned HTTP ${resp.code} while resolving $slug"
+                    },
+                )
+            }
+            val obj = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
+            val tag = obj?.get("tag_name")?.jsonPrimitive?.contentOrNull ?: "1.0.0"
+            val urls = (obj?.get("assets") as? JsonArray).orEmpty().mapNotNull {
+                (it as? JsonObject)?.get("browser_download_url")?.jsonPrimitive?.contentOrNull
+            }
+            pickBestAsset(urls, tag)?.let { return it }
+            throw InstallFailureException(
+                url = latestUrl,
+                httpStatus = resp.code,
+                contentType = resp.header("Content-Type"),
+                headersSummary = headers,
+                bodySnippet = "Release $tag has ${urls.size} assets: ${urls.map { it.substringAfterLast('/') }}".take(200),
+                message = "Release $tag for $slug has no .ewasm, .eapk, .arch, or .js asset.",
+            )
+        }
+    }
+
+    private fun pickBestAsset(urls: List<String>, tag: String): ResolvedAsset? {
+        // Prefer Echo 2027 .ewasm > Legacy .eapk > ArchiveTune .arch > JS plugin
+        val priority = listOf(".ewasm" to ExtensionFormat.EWASM, ".eapk" to ExtensionFormat.EAPK, ".arch" to ExtensionFormat.ARCH, ".js" to ExtensionFormat.JS_PLUGIN)
+        for ((suffix, fmt) in priority) {
+            val match = urls.firstOrNull { it.substringBefore('?').lowercase().endsWith(suffix) }
+            if (match != null) {
+                return ResolvedAsset(
+                    url = match,
+                    fileName = match.substringAfterLast('/').substringBefore('?'),
+                    format = fmt,
+                    version = tag.removePrefix("v"),
+                )
+            }
+        }
+        return null
+    }
+
     suspend fun installAvailable(item: AvailableExtension): Result<InstalledExtension> = withContext(Dispatchers.IO) {
         runCatching {
             if (item.format == ExtensionFormat.STREMIO) {
@@ -230,6 +403,7 @@ class ExtensionRegistry(
                     name = item.name,
                     version = item.version,
                     format = ExtensionFormat.STREMIO,
+                    role = item.role,
                     filePath = item.downloadUrl,
                     sourceUrl = item.downloadUrl,
                     repoId = item.repoId,
@@ -246,25 +420,118 @@ class ExtensionRegistry(
 
             if (item.format == ExtensionFormat.RADIO_M3U) {
                 store.addRadioFeed(item.downloadUrl)
-                val inst = InstalledExtension(item.id, item.packageId, item.name, item.version, 1, ExtensionFormat.RADIO_M3U, item.downloadUrl, item.downloadUrl, item.repoId, item.description)
+                val inst = InstalledExtension(item.id, item.packageId, item.name, item.version, 1, ExtensionFormat.RADIO_M3U, ExtensionRole.MUSIC, item.downloadUrl, item.downloadUrl, item.repoId, item.description)
                 store.upsertInstalledExtension(inst)
                 return@runCatching inst
             }
             if (item.format == ExtensionFormat.PODCAST_RSS) {
                 store.addPodcastFeed(item.downloadUrl)
-                val inst = InstalledExtension(item.id, item.packageId, item.name, item.version, 1, ExtensionFormat.PODCAST_RSS, item.downloadUrl, item.downloadUrl, item.repoId, item.description)
+                val inst = InstalledExtension(item.id, item.packageId, item.name, item.version, 1, ExtensionFormat.PODCAST_RSS, ExtensionRole.MUSIC, item.downloadUrl, item.downloadUrl, item.repoId, item.description)
                 store.upsertInstalledExtension(inst)
                 return@runCatching inst
             }
 
-            val ext = item.format.fileExtension.ifBlank { "bin" }
-            val target = File(extDir, "${item.id}_${item.versionCode}.$ext")
-            val req = Request.Builder().url(item.downloadUrl).header("User-Agent", "DayPlay/1.0").build()
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) error("Download failed: HTTP ${resp.code}")
-                target.writeBytes(resp.body.bytes())
+            // Resolve actual downloadable package URL (convert blob->raw, resolve Echo GitHub releases without rate limits!)
+            val normalizedUrl = RepoParser.normalizeInputUrl(item.downloadUrl)
+            val resolved: ResolvedAsset = when {
+                item.format == ExtensionFormat.ECHO_INDEX ||
+                    normalizedUrl.contains("api.github.com/repos/") ||
+                    (normalizedUrl.contains("github.com/") && !normalizedUrl.contains("/releases/download/") && RepoParser.detectFormatFromUrl(normalizedUrl) == null) -> {
+                    resolveGitHubReleaseAsset(item.updateUrl ?: normalizedUrl)
+                }
+                else -> {
+                    val fmt = RepoParser.detectFormatFromUrl(normalizedUrl) ?: item.format
+                    ResolvedAsset(
+                        url = normalizedUrl,
+                        fileName = normalizedUrl.substringAfterLast('/').substringBefore('?').ifBlank { "${item.id}.${fmt.fileExtension}" },
+                        format = fmt,
+                        version = item.version,
+                    )
+                }
             }
-            importLocalFile(target, sourceUrl = item.downloadUrl, repoId = item.repoId).getOrThrow()
+
+            // Download binary to a temp file first — never commit to Installed until verified!
+            val tempFile = File(extDir, "tmp_${UUID.randomUUID()}.${resolved.format.fileExtension.ifBlank { "bin" }}")
+            try {
+                val req = Request.Builder()
+                    .url(resolved.url)
+                    .header("User-Agent", "DayPlay/${BuildConfig.VERSION_NAME} (Android)")
+                    .header("Accept", "*/*")
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    val contentType = resp.header("Content-Type").orEmpty()
+                    val headersSummary = resp.headers.names().take(8).joinToString("\n") { "$it: ${resp.header(it)}" }
+                    val finalUrl = resp.request.url.toString()
+
+                    if (!resp.isSuccessful) {
+                        val errBody = runCatching { resp.body.string().take(200) }.getOrDefault("")
+                        store.appendDiagnostic(
+                            RepoFetchDiagnostic(System.currentTimeMillis(), item.downloadUrl, finalUrl, resp.code, contentType, errBody, 0, resolved.format, "Install failed: HTTP ${resp.code}"),
+                        )
+                        throw InstallFailureException(
+                            url = finalUrl,
+                            httpStatus = resp.code,
+                            contentType = contentType,
+                            headersSummary = headersSummary,
+                            bodySnippet = errBody,
+                            message = "HTTP ${resp.code} downloading ${resolved.fileName}",
+                        )
+                    }
+
+                    val bytes = resp.body.bytes()
+                    val isHtml = contentType.contains("text/html", true) || looksLikeHtml(bytes)
+                    if (isHtml) {
+                        val snippet = bytes.toString(Charsets.UTF_8).trim().take(200)
+                        store.appendDiagnostic(
+                            RepoFetchDiagnostic(System.currentTimeMillis(), item.downloadUrl, finalUrl, resp.code, contentType, snippet, 0, resolved.format, "URL returned HTML webpage instead of extension binary"),
+                        )
+                        throw InstallFailureException(
+                            url = finalUrl,
+                            httpStatus = resp.code,
+                            contentType = contentType,
+                            headersSummary = headersSummary,
+                            bodySnippet = snippet,
+                            message = "Server returned an HTML webpage instead of a downloadable extension file (${resolved.format.label}).",
+                        )
+                    }
+                    tempFile.writeBytes(bytes)
+                }
+
+                // Verify magic bytes for ZIP-based packages (.ewasm, .eapk, .arch, .apk, .jar)
+                if (resolved.format in setOf(ExtensionFormat.EWASM, ExtensionFormat.EAPK, ExtensionFormat.ARCH, ExtensionFormat.JAR_APK) && !hasZipMagic(tempFile)) {
+                    val snippet = runCatching { tempFile.readBytes().take(120).toByteArray().toString(Charsets.UTF_8) }.getOrDefault("")
+                    throw InstallFailureException(
+                        url = resolved.url,
+                        bodySnippet = snippet,
+                        message = "Downloaded file is not a valid ZIP/APK/WASM archive (missing PK\\x03\\x04 header).",
+                    )
+                }
+
+                val finalFile = File(extDir, "${item.id}_${resolved.version.replace(Regex("[^A-Za-z0-9._-]"), "_")}.${resolved.format.fileExtension}")
+                if (finalFile.exists()) finalFile.delete()
+                if (!tempFile.renameTo(finalFile)) {
+                    tempFile.copyTo(finalFile, overwrite = true)
+                    tempFile.delete()
+                }
+
+                val installed = importLocalFile(
+                    file = finalFile,
+                    sourceUrl = resolved.url,
+                    repoId = item.repoId,
+                    fallbackRole = item.role,
+                    fallbackIcon = item.iconUrl,
+                    fallbackVersion = resolved.version,
+                ).getOrElse { err ->
+                    finalFile.delete()
+                    throw InstallFailureException(
+                        url = resolved.url,
+                        message = "Downloaded ${resolved.fileName}, but validation failed: ${err.message}",
+                    )
+                }
+                installed
+            } finally {
+                if (tempFile.exists()) tempFile.delete()
+            }
         }
     }
 
@@ -275,46 +542,68 @@ class ExtensionRegistry(
             context.contentResolver.openInputStream(uri)?.use { input ->
                 target.outputStream().use { output -> input.copyTo(output) }
             } ?: error("Could not read selected file")
-            importLocalFile(target).getOrThrow()
+            importLocalFile(target).getOrElse { err ->
+                target.delete()
+                throw err
+            }
         }
     }
 
-    suspend fun importLocalFile(file: File, sourceUrl: String? = null, repoId: String? = null): Result<InstalledExtension> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val lower = file.name.lowercase()
-                val installed = when {
-                    lower.endsWith(".ewasm") -> echoWasmHost.inspectPackage(file)
-                    lower.endsWith(".eapk") -> echoEapkLoader.parseManifest(file)
-                    lower.endsWith(".arch") -> archLoader.inspect(file)
-                    lower.endsWith(".js") -> InstalledExtension(
+    suspend fun importLocalFile(
+        file: File,
+        sourceUrl: String? = null,
+        repoId: String? = null,
+        fallbackRole: ExtensionRole = ExtensionRole.MUSIC,
+        fallbackIcon: String? = null,
+        fallbackVersion: String? = null,
+    ): Result<InstalledExtension> = withContext(Dispatchers.IO) {
+        runCatching {
+            val lower = file.name.lowercase()
+            val installed = when {
+                lower.endsWith(".ewasm") -> echoWasmHost.inspectPackage(file)
+                lower.endsWith(".eapk") -> echoEapkLoader.parseManifest(file)
+                lower.endsWith(".arch") -> archLoader.inspect(file).copy(role = ExtensionRole.AUGMENTER)
+                lower.endsWith(".js") -> {
+                    if (looksLikeHtml(file)) error("File is an HTML page, not a valid JavaScript plugin.")
+                    InstalledExtension(
                         id = file.nameWithoutExtension,
                         packageId = file.nameWithoutExtension,
                         name = file.nameWithoutExtension,
-                        version = "1.0.0",
+                        version = fallbackVersion ?: "1.0.0",
                         format = ExtensionFormat.JS_PLUGIN,
+                        role = fallbackRole,
                         filePath = file.absolutePath,
-                        description = "Generic QuickJS music plugin",
+                        description = "QuickJS music plugin",
                         installedAtMs = System.currentTimeMillis(),
                     )
-                    lower.endsWith(".m3u") || lower.endsWith(".m3u8") -> {
-                        store.addRadioFeed("file://${file.absolutePath}")
-                        InstalledExtension(file.nameWithoutExtension, file.nameWithoutExtension, file.nameWithoutExtension, "1.0.0", 1, ExtensionFormat.RADIO_M3U, file.absolutePath)
-                    }
-                    lower.endsWith(".apk") || lower.endsWith(".jar") -> LocalApkJarInspector.inspect(context, file).extension
-                    else -> error("Unsupported extension file type: ${file.name}")
-                }.copy(sourceUrl = sourceUrl, repoId = repoId)
-
-                store.upsertInstalledExtension(installed)
-                // Show permission approval dialog for .ewasm extensions declaring sensitive capabilities
-                if (installed.format == ExtensionFormat.EWASM && installed.requestedPermissions.isNotEmpty() && installed.approvedPermissions.isEmpty()) {
-                    _pendingPermissionExt.value = installed
                 }
-                activateExtension(installed)
-                rebuildProviderList()
-                installed
+                lower.endsWith(".m3u") || lower.endsWith(".m3u8") -> {
+                    store.addRadioFeed("file://${file.absolutePath}")
+                    InstalledExtension(file.nameWithoutExtension, file.nameWithoutExtension, file.nameWithoutExtension, "1.0.0", 1, ExtensionFormat.RADIO_M3U, ExtensionRole.MUSIC, file.absolutePath)
+                }
+                lower.endsWith(".apk") || lower.endsWith(".jar") -> LocalApkJarInspector.inspect(context, file).extension
+                else -> error("Unsupported extension file type: ${file.name}")
+            }.let { base ->
+                base.copy(
+                    sourceUrl = sourceUrl,
+                    repoId = repoId,
+                    iconUrl = base.iconUrl ?: fallbackIcon,
+                    role = if (base.role == ExtensionRole.MUSIC && fallbackRole != ExtensionRole.MUSIC) fallbackRole else base.role,
+                )
             }
+
+            // Activate & verify before storing permanently if it's a runtime extension
+            val activateError = activateExtension(installed)
+            val finalExt = installed.copy(loadError = activateError)
+            store.upsertInstalledExtension(finalExt)
+
+            if (finalExt.format == ExtensionFormat.EWASM && finalExt.requestedPermissions.isNotEmpty() && finalExt.approvedPermissions.isEmpty()) {
+                _pendingPermissionExt.value = finalExt
+            }
+            rebuildProviderList()
+            finalExt
         }
+    }
 
     suspend fun approvePermissions(extId: String, approved: Set<String>) {
         val ext = store.installedExtensions.value.firstOrNull { it.id == extId } ?: return
@@ -322,7 +611,8 @@ class ExtensionRegistry(
         store.upsertInstalledExtension(updated)
         _pendingPermissionExt.value = null
         echoWasmHost.unload(extId)
-        activateExtension(updated)
+        val err = activateExtension(updated)
+        store.upsertInstalledExtension(updated.copy(loadError = err))
         rebuildProviderList()
     }
 
@@ -334,7 +624,8 @@ class ExtensionRegistry(
         val updated = ext.copy(enabled = enabled)
         store.upsertInstalledExtension(updated)
         if (enabled) {
-            activateExtension(updated)
+            val err = activateExtension(updated)
+            store.upsertInstalledExtension(updated.copy(loadError = err))
         } else {
             deactivateExtension(updated)
         }
@@ -350,7 +641,7 @@ class ExtensionRegistry(
         rebuildProviderList()
     }
 
-    private suspend fun activateExtension(ext: InstalledExtension) {
+    private suspend fun activateExtension(ext: InstalledExtension): String? {
         val res: Result<MusicProvider?> = when (ext.format) {
             ExtensionFormat.EWASM -> echoWasmHost.loadExtension(ext)
             ExtensionFormat.EAPK -> echoEapkLoader.loadExtension(ext)
@@ -361,19 +652,20 @@ class ExtensionRegistry(
             )
             else -> Result.success(null)
         }
-        res.onSuccess { provider ->
-            if (provider != null) {
-                if (provider is StreamAugmenterProvider) {
-                    augmenters.removeAll { it.id == provider.id }
-                    augmenters += provider
-                } else {
-                    dynamicProviders[provider.id] = provider
+        return res.fold(
+            onSuccess = { provider ->
+                if (provider != null) {
+                    if (provider is StreamAugmenterProvider) {
+                        augmenters.removeAll { it.id == provider.id }
+                        augmenters += provider
+                    } else {
+                        dynamicProviders[provider.id] = provider
+                    }
                 }
-                store.upsertInstalledExtension(ext.copy(loadError = null))
-            }
-        }.onFailure { err ->
-            store.upsertInstalledExtension(ext.copy(loadError = err.message ?: "Load failed"))
-        }
+                null
+            },
+            onFailure = { err -> err.message ?: "Load failed" },
+        )
     }
 
     private suspend fun deactivateExtension(ext: InstalledExtension) {
@@ -391,28 +683,27 @@ class ExtensionRegistry(
     }
 
     suspend fun resolveStream(track: Track): StreamInfo {
-        // 1. Try installed .arch stream augmenters first (e.g., lossless upgrades)
         for (aug in augmenters) {
             val match = runCatching { aug.findMatchingStream(track) }.getOrNull()
             if (match != null) return match
         }
-        // 2. Direct stream URL if already embedded (e.g. radio/podcast/scraper)
         val direct = track.streamUrl
         if (!direct.isNullOrBlank()) {
             return StreamInfo(direct, headers = track.headers, mimeType = track.mimeType, sourceProviderId = track.providerId)
         }
-        // 3. Originating provider
         val provider = getProvider(track.providerId) as? TrackProvider
             ?: error("Provider '${track.providerId}' is not active or does not support audio playback.")
         return provider.resolveStream(track)
     }
 
     suspend fun fetchLyrics(track: Track): LyricsResult? {
-        // 1. Originating provider (local .lrc or extension LyricsClient)
         (getProvider(track.providerId) as? LyricsProvider)?.let { lp ->
             runCatching { lp.getLyrics(track) }.getOrNull()?.let { return it }
         }
-        // 2. Enabled multi-source lyrics aggregators
+        // Check installed lyrics extensions too
+        _providers.value.filterIsInstance<LyricsProvider>().filter { it.id != track.providerId }.forEach { lp ->
+            runCatching { lp.getLyrics(track) }.getOrNull()?.let { return it }
+        }
         val sources = buildList {
             if (store.getBool(DayPlayStore.KEY_LYRICS_BETTER, true)) add(LyricsAggregator.Source.BETTERLYRICS)
             if (store.getBool(DayPlayStore.KEY_LYRICS_PAXSENIX, true)) add(LyricsAggregator.Source.PAXSENIX)
@@ -465,5 +756,29 @@ class ExtensionRegistry(
                 }
             }
         }.awaitAll()
+    }
+
+    private fun hasZipMagic(file: File): Boolean = runCatching {
+        file.inputStream().use { ins ->
+            val header = ByteArray(4)
+            ins.read(header) == 4 &&
+                header[0] == 0x50.toByte() &&
+                header[1] == 0x4B.toByte() &&
+                header[2] == 0x03.toByte() &&
+                header[3] == 0x04.toByte()
+        }
+    }.getOrDefault(false)
+
+    private fun looksLikeHtml(file: File): Boolean = runCatching {
+        file.inputStream().use { ins ->
+            val buf = ByteArray(128)
+            val n = ins.read(buf)
+            if (n <= 0) false else looksLikeHtml(buf.copyOf(n))
+        }
+    }.getOrDefault(false)
+
+    private fun looksLikeHtml(bytes: ByteArray): Boolean {
+        val head = bytes.take(128).toByteArray().toString(Charsets.UTF_8).trimStart().lowercase()
+        return head.startsWith("<!doctype") || head.startsWith("<html") || head.startsWith("<?xml")
     }
 }

@@ -4,6 +4,7 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 enum class ExtensionFormat(val label: String, val fileExtension: String) {
+    ECHO_INDEX("Echo (.eapk/.ewasm)", ""),
     EWASM("Echo .ewasm", "ewasm"),
     EAPK("Echo .eapk", "eapk"),
     ARCH("ArchiveTune .arch", "arch"),
@@ -14,6 +15,16 @@ enum class ExtensionFormat(val label: String, val fileExtension: String) {
     RADIO_M3U("M3U Radio", "m3u"),
     PODCAST_RSS("RSS Podcast", "xml"),
     CUSTOM_SCRAPER("Custom Scraper", "json"),
+}
+
+@Serializable
+enum class ExtensionRole(val label: String) {
+    MUSIC("Music"),
+    LYRICS("Lyrics"),
+    TRACKER("Tracker"),
+    DOWNLOADER("Downloader"),
+    AUGMENTER("Audio/Lyrics Addon"),
+    MISC("Utility"),
 }
 
 @Serializable
@@ -46,9 +57,12 @@ data class AvailableExtension(
     val version: String,
     val versionCode: Int = 1,
     val format: ExtensionFormat,
+    val role: ExtensionRole = ExtensionRole.MUSIC,
     val repoId: String,
     val repoName: String,
     val downloadUrl: String,
+    val homepageUrl: String? = null,
+    val updateUrl: String? = null,
     val description: String = "",
     val author: String = "",
     val iconUrl: String? = null,
@@ -68,6 +82,7 @@ data class InstalledExtension(
     val version: String,
     val versionCode: Int = 1,
     val format: ExtensionFormat,
+    val role: ExtensionRole = ExtensionRole.MUSIC,
     val filePath: String,
     val sourceUrl: String? = null,
     val repoId: String? = null,

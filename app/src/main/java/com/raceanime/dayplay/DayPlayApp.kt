@@ -69,6 +69,18 @@ class DayPlayApp : Application() {
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(25, TimeUnit.SECONDS)
             .followRedirects(true)
+            .followSslRedirects(true)
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val b = req.newBuilder()
+                if (req.header("User-Agent") == null) {
+                    b.header("User-Agent", "DayPlay/${BuildConfig.VERSION_NAME} (Android)")
+                }
+                if (req.header("Accept") == null) {
+                    b.header("Accept", "*/*")
+                }
+                chain.proceed(b.build())
+            }
             .build()
 
         store = DayPlayStore(this)

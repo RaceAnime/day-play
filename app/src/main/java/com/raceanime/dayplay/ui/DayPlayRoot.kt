@@ -54,6 +54,7 @@ fun DayPlayRoot(
     val videoState by app.videoPlayerController.state.collectAsState()
 
     var selectedTab by remember { mutableStateOf(DayPlayTab.HOME) }
+    var searchProviderId by remember { mutableStateOf<String?>(null) }
     var showSettings by remember { mutableStateOf(false) }
     var openChannelId by remember { mutableStateOf<String?>(null) }
 
@@ -81,6 +82,10 @@ fun DayPlayRoot(
                                         mode = mode,
                                         onModeChange = { app.store.setSetting("app.mode", it.name) },
                                         onOpenSettings = { showSettings = true },
+                                        onSearchInProvider = { pid ->
+                                            searchProviderId = pid
+                                            selectedTab = DayPlayTab.SEARCH
+                                        },
                                         onItemClick = onMusicItemClick,
                                     )
                                 } else {
@@ -97,7 +102,10 @@ fun DayPlayRoot(
                                 if (mode == AppMode.MUSIC) {
                                     ExploreSourcesScreen(
                                         app = app,
-                                        onOpenSource = { selectedTab = DayPlayTab.SEARCH },
+                                        onOpenSource = { p ->
+                                            searchProviderId = p.id
+                                            selectedTab = DayPlayTab.SEARCH
+                                        },
                                     )
                                 } else {
                                     VideoSubscriptionsScreen(
@@ -108,7 +116,11 @@ fun DayPlayRoot(
                             }
                             DayPlayTab.SEARCH -> {
                                 if (mode == AppMode.MUSIC) {
-                                    SearchScreen(app = app, onItemClick = onMusicItemClick)
+                                    SearchScreen(
+                                        app = app,
+                                        initialProviderId = searchProviderId,
+                                        onItemClick = onMusicItemClick,
+                                    )
                                 } else {
                                     VideoSearchScreen(app = app, onOpenChannel = { openChannelId = it })
                                 }
@@ -117,7 +129,6 @@ fun DayPlayRoot(
                             DayPlayTab.EXTENSIONS -> ExtensionsScreen(app = app)
                         }
 
-                        // Persistent Mini-Player + Floating Translucent Bottom Nav
                         Column(
                             modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
                         ) {
@@ -139,7 +150,6 @@ fun DayPlayRoot(
                     }
                 }
 
-                // Full-screen Music Player overlay
                 AnimatedVisibility(
                     visible = playerState.isPlayerExpanded && playerState.currentTrack != null,
                     enter = slideInVertically { it },
@@ -152,7 +162,6 @@ fun DayPlayRoot(
                     )
                 }
 
-                // Full-screen Video Player overlay
                 AnimatedVisibility(
                     visible = videoState.isPlayerOpen && videoState.currentVideo != null,
                     enter = slideInVertically { it },
