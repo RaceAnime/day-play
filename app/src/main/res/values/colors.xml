@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="dp_bg">#070B14</color>
+    <color name="dp_surface">#0D1424</color>
+    <color name="dp_accent">#38BDF8</color>
+    <color name="dp_accent_alt">#818CF8</color>
+    <color name="dp_teal">#2DD4BF</color>
+</resources>

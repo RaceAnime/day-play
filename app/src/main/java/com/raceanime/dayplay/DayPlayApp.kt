@@ -1,0 +1,132 @@
+package com.raceanime.dayplay
+
+import android.app.Application
+import com.raceanime.dayplay.core.extras.CanvasClient
+import com.raceanime.dayplay.core.extras.LastFmClient
+import com.raceanime.dayplay.core.extras.LyricsAggregator
+import com.raceanime.dayplay.core.extras.SponsorBlockClient
+import com.raceanime.dayplay.core.extras.SpotifyMatcher
+import com.raceanime.dayplay.core.extras.UnconfiguredSongRecognizer
+import com.raceanime.dayplay.data.BackupManager
+import com.raceanime.dayplay.data.DayPlayStore
+import com.raceanime.dayplay.data.DownloadManager
+import com.raceanime.dayplay.extensions.ArchiveTuneArchLoader
+import com.raceanime.dayplay.extensions.EchoEapkLoader
+import com.raceanime.dayplay.extensions.EchoWasmHost
+import com.raceanime.dayplay.extensions.ExtensionRegistry
+import com.raceanime.dayplay.player.AudioFxEngine
+import com.raceanime.dayplay.player.DayPlayDataSourceFactory
+import com.raceanime.dayplay.player.PlayerController
+import com.raceanime.dayplay.player.VideoPlayerController
+import com.raceanime.dayplay.providers.video.YouTubeVideoProvider
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
+
+class DayPlayApp : Application() {
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    lateinit var httpClient: OkHttpClient
+        private set
+    lateinit var store: DayPlayStore
+        private set
+    lateinit var backupManager: BackupManager
+        private set
+    lateinit var audioFxEngine: AudioFxEngine
+        private set
+    lateinit var dataSourceFactory: DayPlayDataSourceFactory
+        private set
+    lateinit var lyricsAggregator: LyricsAggregator
+        private set
+    lateinit var spotifyMatcher: SpotifyMatcher
+        private set
+    lateinit var sponsorBlockClient: SponsorBlockClient
+        private set
+    lateinit var lastFmClient: LastFmClient
+        private set
+    lateinit var canvasClient: CanvasClient
+        private set
+    val songRecognizer = UnconfiguredSongRecognizer()
+    lateinit var echoWasmHost: EchoWasmHost
+        private set
+    lateinit var registry: ExtensionRegistry
+        private set
+    lateinit var downloadManager: DownloadManager
+        private set
+    lateinit var playerController: PlayerController
+        private set
+    lateinit var videoProvider: YouTubeVideoProvider
+        private set
+    lateinit var videoPlayerController: VideoPlayerController
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        httpClient = OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+
+        store = DayPlayStore(this)
+        backupManager = BackupManager(this, store)
+        audioFxEngine = AudioFxEngine(store)
+        dataSourceFactory = DayPlayDataSourceFactory(this, httpClient)
+        lyricsAggregator = LyricsAggregator(httpClient)
+        spotifyMatcher = SpotifyMatcher(httpClient)
+        sponsorBlockClient = SponsorBlockClient(httpClient)
+        lastFmClient = LastFmClient(httpClient)
+        canvasClient = CanvasClient(httpClient)
+        echoWasmHost = EchoWasmHost(this, store)
+        registry = ExtensionRegistry(
+            context = this,
+            store = store,
+            httpClient = httpClient,
+            echoWasmHost = echoWasmHost,
+            echoEapkLoader = EchoEapkLoader(this),
+            archLoader = ArchiveTuneArchLoader(httpClient),
+            lyricsAggregator = lyricsAggregator,
+        )
+        downloadManager = DownloadManager(
+            context = this,
+            store = store,
+            httpClient = httpClient,
+            resolveStream = { registry.resolveStream(it) },
+            fetchLyrics = { registry.fetchLyrics(it) },
+        )
+        playerController = PlayerController(
+            context = this,
+            store = store,
+            dataSourceFactory = dataSourceFactory,
+            audioFxEngine = audioFxEngine,
+            resolveStream = { registry.resolveStream(it) },
+            fetchLyrics = { registry.fetchLyrics(it) },
+            resolveCanvas = { track ->
+                registry.resolveCanvas(track)
+                    ?: canvasClient.resolve(track, store.getSetting(DayPlayStore.KEY_CANVAS_ENDPOINT))
+            },
+            notifyTrackerStart = { registry.notifyTrackerStart(it) },
+            notifyTrackerProgress = { t, p, d, playing -> registry.notifyTrackerProgress(t, p, d, playing) },
+            notifyTrackerDone = { registry.notifyTrackerDone(it) },
+            downloadManagerProvider = { downloadManager },
+            sponsorBlockClient = sponsorBlockClient,
+            lastFmClient = lastFmClient,
+        )
+        videoProvider = YouTubeVideoProvider(httpClient)
+        videoPlayerController = VideoPlayerController(
+            context = this,
+            store = store,
+            dataSourceFactory = dataSourceFactory,
+            videoProvider = videoProvider,
+            sponsorBlockClient = sponsorBlockClient,
+            musicPlayer = playerController,
+        )
+
+        appScope.launch {
+            registry.initialize()
+        }
+    }
+}

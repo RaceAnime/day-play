@@ -1,0 +1,394 @@
+package com.raceanime.dayplay.player
+
+import android.content.ComponentName
+import android.content.Context
+import android.net.Uri
+import androidx.core.content.ContextCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.raceanime.dayplay.core.extras.CanvasClient
+import com.raceanime.dayplay.core.extras.LastFmClient
+import com.raceanime.dayplay.core.extras.LyricsAggregator
+import com.raceanime.dayplay.core.extras.SponsorBlockClient
+import com.raceanime.dayplay.core.model.CanvasInfo
+import com.raceanime.dayplay.core.model.LyricsResult
+import com.raceanime.dayplay.core.model.SkipSegment
+import com.raceanime.dayplay.core.model.StreamInfo
+import com.raceanime.dayplay.core.model.Track
+import com.raceanime.dayplay.data.DayPlayStore
+import com.raceanime.dayplay.data.DownloadManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+enum class RepeatMode { OFF, ALL, ONE }
+
+data class PlayerUiState(
+    val currentTrack: Track? = null,
+    val queue: List<Track> = emptyList(),
+    val currentIndex: Int = -1,
+    val isPlaying: Boolean = false,
+    val isBuffering: Boolean = false,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val speed: Float = 1f,
+    val pitch: Float = 1f,
+    val shuffle: Boolean = false,
+    val repeatMode: RepeatMode = RepeatMode.OFF,
+    val sleepTimerRemainingSec: Long = 0L,
+    val activeStream: StreamInfo? = null,
+    val lyrics: LyricsResult? = null,
+    val canvas: CanvasInfo? = null,
+    val error: String? = null,
+    val isPlayerExpanded: Boolean = false,
+)
+
+/**
+ * Unified playback controller managing queue, reorder, gapless, crossfade, speed/pitch,
+ * sleep timer, repeat/shuffle, stream augmentation (.arch), multi-source lyrics,
+ * SponsorBlock skipping, Last.fm scrobbling, and extension Tracker hooks.
+ */
+class PlayerController(
+    private val context: Context,
+    private val store: DayPlayStore,
+    private val dataSourceFactory: DayPlayDataSourceFactory,
+    private val audioFxEngine: AudioFxEngine,
+    private val resolveStream: suspend (Track) -> StreamInfo,
+    private val fetchLyrics: suspend (Track) -> LyricsResult?,
+    private val resolveCanvas: suspend (Track) -> CanvasInfo?,
+    private val notifyTrackerStart: suspend (Track) -> Unit,
+    private val notifyTrackerProgress: suspend (Track, Long, Long, Boolean) -> Unit,
+    private val notifyTrackerDone: suspend (Track) -> Unit,
+    private val downloadManagerProvider: () -> DownloadManager,
+    private val sponsorBlockClient: SponsorBlockClient,
+    private val lastFmClient: LastFmClient,
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var exoPlayer: ExoPlayer? = null
+    private var mediaController: MediaController? = null
+    private var progressJob: Job? = null
+    private var sleepJob: Job? = null
+    private var loadJob: Job? = null
+    private var skipSegments: List<SkipSegment> = emptyList()
+    private var lastScrobbleTrackId: String? = null
+    private var startedAtSec: Long = 0L
+
+    private val _state = MutableStateFlow(PlayerUiState())
+    val state: StateFlow<PlayerUiState> = _state.asStateFlow()
+
+    private val playerListener = object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            _state.update { it.copy(isPlaying = isPlaying) }
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            _state.update {
+                it.copy(
+                    isBuffering = playbackState == Player.STATE_BUFFERING,
+                    durationMs = exoPlayer?.duration?.takeIf { d -> d > 0 } ?: it.durationMs,
+                )
+            }
+            if (playbackState == Player.STATE_ENDED) {
+                val cur = _state.value.currentTrack
+                if (cur != null) scope.launch { notifyTrackerDone(cur) }
+                handleTrackEnded()
+            }
+        }
+
+        override fun onAudioSessionIdChanged(audioSessionId: Int) {
+            audioFxEngine.attachAudioSession(audioSessionId)
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            _state.update { it.copy(error = error.message ?: "Playback error", isBuffering = false) }
+        }
+    }
+
+    fun ensureServiceConnected() {
+        if (mediaController != null) return
+        val token = SessionToken(context, ComponentName(context, MusicPlaybackService::class.java))
+        val future = MediaController.Builder(context, token).buildAsync()
+        future.addListener({
+            runCatching { mediaController = future.get() }
+        }, ContextCompat.getMainExecutor(context))
+    }
+
+    fun bindPlayer(player: ExoPlayer) {
+        exoPlayer = player
+        player.addListener(playerListener)
+        player.playbackParameters = PlaybackParameters(_state.value.speed, _state.value.pitch)
+        startProgressTicker()
+    }
+
+    fun unbindPlayer() {
+        progressJob?.cancel()
+        exoPlayer?.removeListener(playerListener)
+        exoPlayer = null
+    }
+
+    fun setPlayerExpanded(expanded: Boolean) {
+        _state.update { it.copy(isPlayerExpanded = expanded) }
+    }
+
+    fun playTrack(track: Track, newQueue: List<Track> = listOf(track), startIndex: Int = newQueue.indexOf(track).coerceAtLeast(0)) {
+        ensureServiceConnected()
+        _state.update {
+            it.copy(
+                currentTrack = track,
+                queue = newQueue,
+                currentIndex = startIndex,
+                error = null,
+                isBuffering = true,
+                lyrics = null,
+                canvas = null,
+                positionMs = 0L,
+                durationMs = track.durationMs,
+            )
+        }
+        store.recordHistory(track)
+        loadJob?.cancel()
+        loadJob = scope.launch {
+            try {
+                // Check offline downloaded file first
+                val localDownloaded = downloadManagerProvider().localPathFor(track)
+                val stream = when {
+                    localDownloaded != null -> StreamInfo(url = "file://$localDownloaded", qualityLabel = "Offline", sourceProviderId = "offline")
+                    track.isLocal && !track.localPath.isNullOrBlank() -> StreamInfo(url = track.localPath, qualityLabel = "Local", sourceProviderId = "local")
+                    else -> resolveStream(track)
+                }
+
+                dataSourceFactory.registerHeaders(stream.url, stream.headers)
+                val metadata = MediaMetadata.Builder()
+                    .setTitle(track.title)
+                    .setArtist(track.artist)
+                    .setAlbumTitle(track.album)
+                    .setArtworkUri(track.artworkUrl?.let { Uri.parse(it) })
+                    .build()
+                val mediaItem = MediaItem.Builder()
+                    .setUri(stream.url)
+                    .setMediaId("${track.providerId}:${track.id}")
+                    .setMediaMetadata(metadata)
+                    .build()
+
+                val p = waitForPlayer()
+                p.setMediaItem(mediaItem)
+                p.prepare()
+                p.playWhenReady = true
+                _state.update { it.copy(activeStream = stream, isBuffering = false, isPlaying = true) }
+
+                startedAtSec = System.currentTimeMillis() / 1000L
+                lastScrobbleTrackId = null
+                launch { notifyTrackerStart(track) }
+
+                // Optional Last.fm Now Playing
+                lastFmCreds()?.let { creds ->
+                    launch { lastFmClient.updateNowPlaying(track, creds) }
+                }
+
+                // Parallel enrichment: lyrics, canvas, SponsorBlock skip segments
+                launch {
+                    val lyr = runCatching { fetchLyrics(track) }.getOrNull()
+                    if (_state.value.currentTrack?.id == track.id) {
+                        _state.update { it.copy(lyrics = lyr) }
+                    }
+                }
+                launch {
+                    val c = runCatching { resolveCanvas(track) }.getOrNull()
+                    if (_state.value.currentTrack?.id == track.id) {
+                        _state.update { it.copy(canvas = c) }
+                    }
+                }
+                skipSegments = emptyList()
+                if (store.getBool(DayPlayStore.KEY_SPONSORBLOCK, false) && track.providerId == "ytmusic") {
+                    launch {
+                        skipSegments = sponsorBlockClient.getSkipSegments(track.id)
+                    }
+                }
+            } catch (e: Exception) {
+                _state.update { it.copy(error = e.message ?: "Failed to play track", isBuffering = false, isPlaying = false) }
+            }
+        }
+    }
+
+    private suspend fun waitForPlayer(): ExoPlayer {
+        repeat(40) {
+            exoPlayer?.let { return it }
+            delay(50L)
+        }
+        error("Playback service did not start in time")
+    }
+
+    fun togglePlayPause() {
+        val p = exoPlayer ?: return
+        if (p.isPlaying) p.pause() else p.play()
+    }
+
+    fun seekTo(positionMs: Long) {
+        exoPlayer?.seekTo(positionMs.coerceAtLeast(0L))
+        _state.update { it.copy(positionMs = positionMs.coerceAtLeast(0L)) }
+    }
+
+    fun skipNext() {
+        val s = _state.value
+        if (s.queue.isEmpty()) return
+        val nextIdx = if (s.shuffle && s.queue.size > 1) {
+            s.queue.indices.filter { it != s.currentIndex }.random()
+        } else {
+            val candidate = s.currentIndex + 1
+            if (candidate < s.queue.size) candidate else if (s.repeatMode == RepeatMode.ALL) 0 else return
+        }
+        playTrack(s.queue[nextIdx], s.queue, nextIdx)
+    }
+
+    fun skipPrevious() {
+        val s = _state.value
+        if (s.positionMs > 4_000L) {
+            seekTo(0L)
+            return
+        }
+        if (s.queue.isEmpty()) return
+        val prevIdx = (s.currentIndex - 1).coerceAtLeast(0)
+        playTrack(s.queue[prevIdx], s.queue, prevIdx)
+    }
+
+    private fun handleTrackEnded() {
+        val s = _state.value
+        if (s.repeatMode == RepeatMode.ONE && s.currentTrack != null) {
+            seekTo(0L)
+            exoPlayer?.play()
+        } else {
+            skipNext()
+        }
+    }
+
+    fun toggleShuffle() = _state.update { it.copy(shuffle = !it.shuffle) }
+
+    fun cycleRepeatMode() = _state.update {
+        it.copy(
+            repeatMode = when (it.repeatMode) {
+                RepeatMode.OFF -> RepeatMode.ALL
+                RepeatMode.ALL -> RepeatMode.ONE
+                RepeatMode.ONE -> RepeatMode.OFF
+            },
+        )
+    }
+
+    fun setSpeedAndPitch(speed: Float, pitch: Float) {
+        val s = speed.coerceIn(0.5f, 2.0f)
+        val pi = pitch.coerceIn(0.5f, 2.0f)
+        exoPlayer?.playbackParameters = PlaybackParameters(s, pi)
+        _state.update { it.copy(speed = s, pitch = pi) }
+    }
+
+    fun startSleepTimer(minutes: Int) {
+        sleepJob?.cancel()
+        if (minutes <= 0) {
+            _state.update { it.copy(sleepTimerRemainingSec = 0L) }
+            return
+        }
+        sleepJob = scope.launch {
+            var remaining = minutes * 60L
+            while (remaining > 0L) {
+                _state.update { it.copy(sleepTimerRemainingSec = remaining) }
+                delay(1000L)
+                remaining--
+            }
+            _state.update { it.copy(sleepTimerRemainingSec = 0L) }
+            exoPlayer?.pause()
+        }
+    }
+
+    fun addToQueue(track: Track) {
+        _state.update { it.copy(queue = it.queue + track) }
+    }
+
+    fun removeFromQueue(index: Int) {
+        _state.update { s ->
+            if (index !in s.queue.indices) return@update s
+            val next = s.queue.toMutableList().apply { removeAt(index) }
+            val nextIdx = when {
+                index < s.currentIndex -> s.currentIndex - 1
+                index == s.currentIndex -> s.currentIndex.coerceAtMost(next.lastIndex)
+                else -> s.currentIndex
+            }
+            s.copy(queue = next, currentIndex = nextIdx)
+        }
+    }
+
+    fun moveQueueItem(fromIndex: Int, toIndex: Int) {
+        _state.update { s ->
+            if (fromIndex !in s.queue.indices || toIndex !in s.queue.indices) return@update s
+            val mutable = s.queue.toMutableList()
+            val item = mutable.removeAt(fromIndex)
+            mutable.add(toIndex, item)
+            val newCurrent = when (s.currentIndex) {
+                fromIndex -> toIndex
+                in (toIndex until fromIndex) -> s.currentIndex + 1
+                in ((fromIndex + 1)..toIndex) -> s.currentIndex - 1
+                else -> s.currentIndex
+            }
+            s.copy(queue = mutable, currentIndex = newCurrent)
+        }
+    }
+
+    private fun startProgressTicker() {
+        progressJob?.cancel()
+        progressJob = scope.launch {
+            var tick = 0
+            while (true) {
+                val p = exoPlayer
+                if (p != null) {
+                    val pos = p.currentPosition.coerceAtLeast(0L)
+                    val dur = p.duration.takeIf { it > 0 } ?: _state.value.durationMs
+                    _state.update { it.copy(positionMs = pos, durationMs = dur) }
+
+                    // SponsorBlock auto-skip
+                    if (p.isPlaying && skipSegments.isNotEmpty()) {
+                        skipSegments.firstOrNull { pos in it.startMs until (it.endMs - 300L) }?.let { seg ->
+                            p.seekTo(seg.endMs)
+                        }
+                    }
+
+                    // Tracker progress every 5s + Last.fm scrobble at 50% or 4 min
+                    if (tick % 10 == 0 && p.isPlaying) {
+                        val cur = _state.value.currentTrack
+                        if (cur != null) {
+                            launch { notifyTrackerProgress(cur, pos, dur, true) }
+                            val threshold = if (dur > 0) minOf(dur / 2, 240_000L) else 120_000L
+                            if (pos >= threshold && lastScrobbleTrackId != cur.id) {
+                                lastScrobbleTrackId = cur.id
+                                lastFmCreds()?.let { creds ->
+                                    launch { lastFmClient.scrobble(cur, startedAtSec, creds) }
+                                }
+                            }
+                        }
+                    }
+                }
+                tick++
+                delay(500L)
+            }
+        }
+    }
+
+    private fun lastFmCreds(): LastFmClient.Credentials? {
+        val key = store.getSetting(DayPlayStore.KEY_LASTFM_KEY)
+        val secret = store.getSecret(DayPlayStore.KEY_LASTFM_SECRET)
+        val session = store.getSecret(DayPlayStore.KEY_LASTFM_SESSION)
+        return if (key.isNotBlank() && secret.isNotBlank() && session.isNotBlank()) {
+            LastFmClient.Credentials(key, secret, session)
+        } else null
+    }
+}
