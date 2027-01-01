@@ -299,7 +299,7 @@ class YouTubeVideoProvider(
 
         // Optional fields isolated in runCatching so a schema change NEVER aborts playback!
         val captions = runCatching {
-            playerRoot["captions"].asObj()
+            playerRoot?.get("captions").asObj()
                 ?.get("playerCaptionsTracklistRenderer").asObj()
                 ?.get("captionTracks").asArr().orEmpty().mapNotNull { el ->
                     val o = el.asObj() ?: return@mapNotNull null
@@ -317,7 +317,7 @@ class YouTubeVideoProvider(
         }.getOrDefault(emptyList())
 
         val storyboard = runCatching {
-            playerRoot["storyboards"].asObj()
+            playerRoot?.get("storyboards").asObj()
                 ?.get("playerStoryboardSpecRenderer").asObj()?.str("spec")
                 ?.let { parseStoryboardSpec(it) }
         }.getOrNull()
@@ -344,7 +344,7 @@ class YouTubeVideoProvider(
             }
         }.getOrNull()
 
-        val details = playerRoot["videoDetails"].asObj()
+        val details = playerRoot?.get("videoDetails").asObj()
         val updatedDescription = runCatching { details?.str("shortDescription") }.getOrNull() ?: item.description
         val updatedDurationSec = runCatching { details?.str("lengthSeconds")?.toLongOrNull() ?: details?.long("lengthSeconds") }.getOrNull() ?: item.durationSec
 
