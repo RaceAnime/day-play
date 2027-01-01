@@ -718,7 +718,25 @@ fun VideoPlayerScreen(
                         color = DayPlayColors.TextSecondary,
                         modifier = Modifier.clickable { if (video.channelId.isNotBlank()) onOpenChannel(video.channelId) },
                     )
-                    if (state.error != null) Text(state.error.orEmpty(), color = DayPlayColors.Danger, style = MaterialTheme.typography.bodyMedium)
+                    if (state.error != null) {
+                        GlassCard(modifier = Modifier.fillMaxWidth().padding(top = 6.dp), shape = RoundedCornerShape(12.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    state.error.orEmpty(),
+                                    color = DayPlayColors.Danger,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(onClick = { app.videoPlayerController.openVideo(video) }) {
+                                    Text("Retry")
+                                }
+                            }
+                        }
+                    }
                 }
                 item {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

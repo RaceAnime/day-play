@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.system.Os
+import android.util.Log
 import com.raceanime.dayplay.core.model.Album
 import com.raceanime.dayplay.core.model.Artist
 import com.raceanime.dayplay.core.model.AuthKind
@@ -17,6 +18,9 @@ import com.raceanime.dayplay.core.model.LyricWord
 import com.raceanime.dayplay.core.model.LyricsResult
 import com.raceanime.dayplay.core.model.Playlist
 import com.raceanime.dayplay.core.model.ProviderCapability
+import com.raceanime.dayplay.core.model.SettingItem
+import com.raceanime.dayplay.core.model.SettingKind
+import com.raceanime.dayplay.core.model.SettingOption
 import com.raceanime.dayplay.core.model.Shelf
 import com.raceanime.dayplay.core.model.ShelfStyle
 import com.raceanime.dayplay.core.model.SourceCategory
@@ -31,11 +35,13 @@ import com.raceanime.dayplay.core.provider.LyricsProvider
 import com.raceanime.dayplay.core.provider.PlaylistProvider
 import com.raceanime.dayplay.core.provider.RadioProvider
 import com.raceanime.dayplay.core.provider.SearchProvider
+import com.raceanime.dayplay.core.provider.SettingsProvider
 import com.raceanime.dayplay.core.provider.TrackProvider
 import com.raceanime.dayplay.core.provider.TrackerProvider
 import com.raceanime.dayplay.core.repo.CompatibilityStatus
 import com.raceanime.dayplay.core.repo.ExtensionFormat
 import com.raceanime.dayplay.core.repo.InstalledExtension
+import com.raceanime.dayplay.data.DayPlayStore
 import dalvik.system.DexClassLoader
 import dev.brahmkshatriya.echo.common.clients.AlbumClient
 import dev.brahmkshatriya.echo.common.clients.ArtistClient
@@ -47,14 +53,26 @@ import dev.brahmkshatriya.echo.common.clients.LyricsClient
 import dev.brahmkshatriya.echo.common.clients.PlaylistClient
 import dev.brahmkshatriya.echo.common.clients.RadioClient
 import dev.brahmkshatriya.echo.common.clients.SearchFeedClient
+import dev.brahmkshatriya.echo.common.clients.SettingsChangeListenerClient
 import dev.brahmkshatriya.echo.common.clients.TrackClient
 import dev.brahmkshatriya.echo.common.clients.TrackerClient
+import dev.brahmkshatriya.echo.common.helpers.WebViewRequest
 import dev.brahmkshatriya.echo.common.models.EchoMediaItem
 import dev.brahmkshatriya.echo.common.models.ImageHolder
 import dev.brahmkshatriya.echo.common.models.Lyrics as LegacyLyrics
 import dev.brahmkshatriya.echo.common.models.Shelf as LegacyShelf
 import dev.brahmkshatriya.echo.common.models.Streamable
 import dev.brahmkshatriya.echo.common.models.TrackDetails
+import dev.brahmkshatriya.echo.common.settings.Setting as EchoSetting
+import dev.brahmkshatriya.echo.common.settings.SettingCategory
+import dev.brahmkshatriya.echo.common.settings.SettingItem as EchoSettingItem
+import dev.brahmkshatriya.echo.common.settings.SettingList
+import dev.brahmkshatriya.echo.common.settings.SettingMultipleChoice
+import dev.brahmkshatriya.echo.common.settings.SettingOnClick
+import dev.brahmkshatriya.echo.common.settings.SettingSlider
+import dev.brahmkshatriya.echo.common.settings.SettingSwitch
+import dev.brahmkshatriya.echo.common.settings.SettingTextInput
+import dev.brahmkshatriya.echo.common.settings.Settings as EchoSettings
 import dev.brahmkshatriya.echo.common.models.Album as LegacyAlbum
 import dev.brahmkshatriya.echo.common.models.Artist as LegacyArtist
 import dev.brahmkshatriya.echo.common.models.Playlist as LegacyPlaylist
@@ -65,9 +83,13 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.zip.ZipFile
 
-class EchoEapkLoader(private val context: Context) {
+class EchoEapkLoader(
+    private val context: Context,
+    private val store: DayPlayStore,
+) {
 
     companion object {
+        private const val TAG = "DayPlayExt"
         private const val MODE_READ_ONLY = 0b100_100_100 // 0444
         private const val MODE_READ_EXEC = 0b101_101_101 // 0555
 
@@ -144,13 +166,13 @@ class EchoEapkLoader(private val context: Context) {
                 }
                 @Suppress("DEPRECATION")
                 val info = context.packageManager.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_META_DATA)
-                    ?: error("Failed to parse ${apkFile.name}")
-                val meta = info.applicationInfo?.metaData ?: error("Missing meta-data")
+                    ?: error("Failed to parse package archive ${apkFile.name}")
+                val meta = info.applicationInfo?.metaData ?: error("Missing manifest meta-data in ${apkFile.name}")
                 val className = meta.getString("class")?.takeIf { it.isNotBlank() }
-                    ?: error("Missing 'class' meta-data")
+                    ?: error("Missing 'class' meta-data in ${apkFile.name}")
                 val libDir = extractNativeLibs(apkFile, installed.id)
                 val optDir = File(context.codeCacheDir, "eapk_opt_${installed.id}").apply { mkdirs() }
-                // Ensure any extracted secondary .dex/.jar files in libDir/ext dir are read-only too.
+                // Ensure any extracted secondary .dex/.jar files in libDir are read-only too.
                 libDir.listFiles()?.forEach { child ->
                     when {
                         child.name.endsWith(".dex", true) || child.name.endsWith(".jar", true) -> ensureReadOnlyDex(child)
@@ -166,7 +188,18 @@ class EchoEapkLoader(private val context: Context) {
                 val clazz = loader.loadClass(className)
                 val instance = clazz.getDeclaredConstructor().newInstance() as? ExtensionClient
                     ?: error("$className does not implement Echo ExtensionClient")
-                EchoEapkProviderAdapter(installed, instance)
+
+                val settingsBridge = StoreBackedEchoSettings(store, "eapk_set_${installed.id}_")
+                runCatching { instance.setSettings(settingsBridge) }
+                    .onFailure { Log.w(TAG, "${installed.name}: setSettings failed", it) }
+                runCatching { instance.onInitialize() }
+                    .onFailure { Log.w(TAG, "${installed.name}: onInitialize failed", it) }
+                runCatching { instance.onExtensionSelected() }
+                    .onFailure { Log.w(TAG, "${installed.name}: onExtensionSelected failed", it) }
+
+                EchoEapkProviderAdapter(installed, instance, settingsBridge)
+            }.onFailure { err ->
+                Log.e(TAG, "Failed loading .eapk '${installed.name}' (${installed.filePath})", err)
             }
         }
 
@@ -198,11 +231,53 @@ class EchoEapkLoader(private val context: Context) {
     }
 }
 
+/**
+ * Persistent Echo legacy `Settings` implementation backed by DayPlayStore encrypted prefs.
+ */
+class StoreBackedEchoSettings(
+    private val store: DayPlayStore,
+    private val prefix: String,
+) : EchoSettings {
+    override fun getString(key: String): String? =
+        store.getSecret("$prefix$key").takeIf { it.isNotEmpty() }
+
+    override fun putString(key: String, value: String?) {
+        if (value == null) store.removeSecret("$prefix$key") else store.setSecret("$prefix$key", value)
+    }
+
+    override fun getStringSet(key: String): Set<String>? {
+        val raw = store.getSecret("$prefix$key")
+        return if (raw.isEmpty()) null else raw.split('\u001F').toSet()
+    }
+
+    override fun putStringSet(key: String, value: Set<String>?) {
+        if (value == null) store.removeSecret("$prefix$key") else store.setSecret("$prefix$key", value.joinToString("\u001F"))
+    }
+
+    override fun getInt(key: String): Int? =
+        store.getSecret("$prefix$key").toIntOrNull()
+
+    override fun putInt(key: String, value: Int?) {
+        if (value == null) store.removeSecret("$prefix$key") else store.setSecret("$prefix$key", value.toString())
+    }
+
+    override fun getBoolean(key: String): Boolean? =
+        store.getSecret("$prefix$key").toBooleanStrictOrNull()
+
+    override fun putBoolean(key: String, value: Boolean?) {
+        if (value == null) store.removeSecret("$prefix$key") else store.setSecret("$prefix$key", value.toString())
+    }
+}
+
 class EchoEapkProviderAdapter(
     private val installed: InstalledExtension,
     private val client: ExtensionClient,
+    private val settingsBridge: StoreBackedEchoSettings,
 ) : HomeProvider, SearchProvider, TrackProvider, AlbumProvider, ArtistProvider,
-    PlaylistProvider, LyricsProvider, RadioProvider, AuthProvider, TrackerProvider, DownloadResolverProvider {
+    PlaylistProvider, LyricsProvider, RadioProvider, AuthProvider, TrackerProvider,
+    DownloadResolverProvider, SettingsProvider {
+
+    private val onClickHandlers = mutableMapOf<String, suspend () -> Unit>()
 
     override val id = "eapk_${installed.id}"
     override val name = installed.name
@@ -210,6 +285,11 @@ class EchoEapkProviderAdapter(
     override val description = installed.description
     override val version = installed.version
     override val iconUrl = installed.iconUrl
+
+    val webViewLoginUrl: String?
+        get() = (client as? LoginClient.WebView)?.let {
+            runCatching { it.webViewRequest.initialUrl.url }.getOrNull()
+        }
 
     override val capabilities: Set<ProviderCapability> = buildSet {
         if (client is HomeFeedClient) add(ProviderCapability.HOME)
@@ -223,12 +303,157 @@ class EchoEapkProviderAdapter(
         if (client is LoginClient) add(ProviderCapability.AUTH)
         if (client is TrackerClient) add(ProviderCapability.TRACKER)
         if (client is DownloadClient) add(ProviderCapability.DOWNLOAD)
+        add(ProviderCapability.SETTINGS)
+    }
+
+    override suspend fun getSettingsSchema(): List<SettingItem> {
+        onClickHandlers.clear()
+        val raw = runCatching { client.getSettingItems() }
+            .onFailure { Log.w("DayPlayExt", "${installed.name}: getSettingItems() failed", it) }
+            .getOrThrow()
+        val out = mutableListOf<SettingItem>()
+        fun flatten(items: List<EchoSetting>) {
+            for (s in items) {
+                when (s) {
+                    is SettingCategory -> {
+                        out += SettingItem(key = s.key, title = s.title, kind = SettingKind.CATEGORY)
+                        flatten(s.items)
+                    }
+                    is SettingSwitch -> {
+                        val cur = settingsBridge.getBoolean(s.key) ?: s.defaultValue
+                        out += SettingItem(
+                            key = s.key,
+                            title = s.title,
+                            description = s.summary.orEmpty(),
+                            kind = SettingKind.SWITCH,
+                            defaultValue = s.defaultValue.toString(),
+                            value = cur.toString(),
+                        )
+                    }
+                    is SettingList -> {
+                        val options = s.entryTitles.mapIndexed { idx, label ->
+                            SettingOption(label = label, value = s.entryValues.getOrElse(idx) { label })
+                        }
+                        val defaultVal = s.defaultEntryIndex?.let { s.entryValues.getOrNull(it) }.orEmpty()
+                        val cur = settingsBridge.getString(s.key) ?: defaultVal
+                        out += SettingItem(
+                            key = s.key,
+                            title = s.title,
+                            description = s.summary.orEmpty(),
+                            kind = SettingKind.SELECT,
+                            defaultValue = defaultVal,
+                            options = options,
+                            value = cur,
+                        )
+                    }
+                    is SettingSlider -> {
+                        val defaultVal = (s.defaultValue ?: s.from).toString()
+                        val cur = (settingsBridge.getInt(s.key) ?: s.defaultValue ?: s.from).toString()
+                        out += SettingItem(
+                            key = s.key,
+                            title = s.title,
+                            description = s.summary.orEmpty(),
+                            kind = SettingKind.SLIDER,
+                            defaultValue = defaultVal,
+                            value = cur,
+                            min = s.from.toFloat(),
+                            max = s.to.toFloat().coerceAtLeast(s.from.toFloat() + 1f),
+                            steps = s.steps ?: 0,
+                        )
+                    }
+                    is SettingTextInput -> {
+                        val def = s.defaultValue.orEmpty()
+                        val cur = settingsBridge.getString(s.key) ?: def
+                        out += SettingItem(
+                            key = s.key,
+                            title = s.title,
+                            description = s.summary.orEmpty(),
+                            kind = SettingKind.TEXT,
+                            defaultValue = def,
+                            value = cur,
+                        )
+                    }
+                    is SettingOnClick -> {
+                        onClickHandlers[s.key] = s.onClick
+                        out += SettingItem(
+                            key = s.key,
+                            title = s.title,
+                            description = s.summary.orEmpty(),
+                            kind = SettingKind.ACTION,
+                        )
+                    }
+                    is SettingMultipleChoice -> {
+                        val cur = settingsBridge.getStringSet(s.key)?.joinToString(", ")
+                            ?: s.defaultEntryIndices?.mapNotNull { s.entryTitles.getOrNull(it) }?.joinToString(", ").orEmpty()
+                        out += SettingItem(
+                            key = s.key,
+                            title = s.title,
+                            description = listOfNotNull(s.summary, cur.takeIf { it.isNotBlank() }?.let { "Selected: $it" }).joinToString("\n"),
+                            kind = SettingKind.INFO,
+                        )
+                    }
+                    is EchoSettingItem -> {
+                        val kind = if (client is SettingsChangeListenerClient) SettingKind.ACTION else SettingKind.INFO
+                        out += SettingItem(
+                            key = s.key,
+                            title = s.title,
+                            description = s.summary.orEmpty(),
+                            kind = kind,
+                        )
+                    }
+                }
+            }
+        }
+        flatten(raw)
+        return out
+    }
+
+    override suspend fun updateSetting(key: String, value: String) {
+        val rawItem = runCatching { findSetting(client.getSettingItems(), key) }.getOrNull()
+        when (rawItem) {
+            is SettingSwitch -> settingsBridge.putBoolean(key, value.toBooleanStrictOrNull() ?: false)
+            is SettingSlider -> settingsBridge.putInt(key, value.toFloatOrNull()?.toInt() ?: value.toIntOrNull())
+            else -> settingsBridge.putString(key, value)
+        }
+        if (client is SettingsChangeListenerClient) {
+            runCatching { client.onSettingsChanged(settingsBridge, key) }
+                .onFailure { Log.w("DayPlayExt", "${installed.name}: onSettingsChanged($key) failed", it) }
+        }
+    }
+
+    override suspend fun invokeAction(key: String) {
+        onClickHandlers[key]?.let { handler ->
+            runCatching { handler() }
+                .onFailure { Log.w("DayPlayExt", "${installed.name}: SettingOnClick($key) failed", it) }
+            return
+        }
+        if (client is SettingsChangeListenerClient) {
+            runCatching { client.onSettingsChanged(settingsBridge, key) }
+                .onFailure { Log.w("DayPlayExt", "${installed.name}: onSettingsChanged($key) failed", it) }
+        }
+    }
+
+    private fun findSetting(items: List<EchoSetting>, key: String): EchoSetting? {
+        for (item in items) {
+            if (item.key == key) return item
+            if (item is SettingCategory) {
+                findSetting(item.items, key)?.let { return it }
+            }
+        }
+        return null
     }
 
     override val authMethods: List<AuthMethodInfo>
-        get() = if (client is LoginClient.WebView) {
-            listOf(AuthMethodInfo("webview", "Web Sign-In", AuthKind.WEBVIEW))
-        } else emptyList()
+        get() = buildList {
+            if (client is LoginClient.WebView) {
+                add(AuthMethodInfo("webview", "Web Sign-In", AuthKind.WEBVIEW))
+            }
+            if (client is LoginClient.CustomInput) {
+                runCatching { client.forms }.getOrDefault(emptyList()).forEach { f ->
+                    add(AuthMethodInfo(f.key, f.label, AuthKind.TOKEN))
+                }
+            }
+        }
 
     override var isSignedIn: Boolean = false
         private set
@@ -336,8 +561,18 @@ class EchoEapkProviderAdapter(
         user.name
     }
 
-    override suspend fun completeWebLogin(methodId: String, cookies: Map<String, String>, finalUrl: String): Result<String> =
-        Result.failure(UnsupportedOperationException("Use dedicated WebView login sheet for legacy Echo .eapk"))
+    override suspend fun completeWebLogin(methodId: String, cookies: Map<String, String>, finalUrl: String): Result<String> = runCatching {
+        val c = client as? LoginClient.WebView ?: error("$name does not use WebView login")
+        val req = c.webViewRequest as? WebViewRequest.Cookie
+            ?: error("$name requires an unsupported WebViewRequest type (${c.webViewRequest::class.java.simpleName})")
+        val cookieHeader = cookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
+        val users = req.onStop(req.initialUrl.copy(url = finalUrl), cookieHeader).orEmpty()
+        val user = users.firstOrNull() ?: error("WebView login completed but returned no account.")
+        c.setLoginUser(user)
+        isSignedIn = true
+        accountLabel = user.name
+        user.name
+    }
 
     override suspend fun signOut() {
         if (client is LoginClient) client.setLoginUser(null)

@@ -98,7 +98,7 @@ class DayPlayApp : Application() {
             store = store,
             httpClient = httpClient,
             echoWasmHost = echoWasmHost,
-            echoEapkLoader = EchoEapkLoader(this),
+            echoEapkLoader = EchoEapkLoader(this, store),
             archLoader = ArchiveTuneArchLoader(httpClient),
             lyricsAggregator = lyricsAggregator,
         )

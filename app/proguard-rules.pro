@@ -3,7 +3,13 @@
 # External bytecode links against host APIs by name, so never obfuscate names.
 -dontobfuscate
 
-# Keep Echo 2027 (.ewasm) & Echo Legacy (.eapk) extension contracts whole
+# Keep full Kotlin & host library runtime APIs called dynamically by .eapk extensions via DexClassLoader
+-keep class kotlin.** { *; }
+-keep class kotlinx.** { *; }
+-keep class okhttp3.** { *; }
+-keep class okio.** { *; }
+-keep class com.google.gson.** { *; }
+-keep class org.jsoup.** { *; }
 -keep class dev.brahmkshatriya.echo.** { *; }
 -keep interface dev.brahmkshatriya.echo.** { *; }
 
@@ -58,6 +64,7 @@
 -dontwarn org.openjsse.**
 -dontwarn javax.annotation.**
 -dontwarn kotlin.annotations.jvm.**
+-dontwarn com.google.gson.**
 -dontwarn dev.brahmkshatriya.echo.**
 -dontwarn dev.brahmkshatriya.nanowasm.**
 -dontwarn org.slf4j.**

@@ -165,53 +165,103 @@ class YouTubeVideoProvider(
         }
 
     suspend fun loadPlaybackInfo(item: VideoItem): VideoPlaybackInfo = withContext(Dispatchers.IO) {
+        data class ClientSpec(
+            val name: String,
+            val version: String,
+            val ua: String,
+            val deviceMake: String? = null,
+            val deviceModel: String? = null,
+            val osName: String? = null,
+            val osVersion: String? = null,
+            val androidSdk: Int? = null,
+        )
         val clients = listOf(
-            Triple("ANDROID", "20.10.35", "com.google.android.youtube/20.10.35 (Linux; U; Android 14)"),
-            Triple("IOS", "20.10.4", "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_0 like Mac OS X)"),
-            Triple("ANDROID_VR", "1.60.19", "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L)"),
+            ClientSpec(
+                name = "ANDROID_VR",
+                version = "1.61.48",
+                ua = "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+                deviceMake = "Oculus",
+                deviceModel = "Quest 3",
+                osName = "Android",
+                osVersion = "12L",
+                androidSdk = 32,
+            ),
+            ClientSpec(
+                name = "ANDROID",
+                version = "20.10.35",
+                ua = "com.google.android.youtube/20.10.35 (Linux; U; Android 14) gzip",
+                osName = "Android",
+                osVersion = "14",
+                androidSdk = 34,
+            ),
+            ClientSpec(
+                name = "IOS",
+                version = "20.10.4",
+                ua = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_0 like Mac OS X;)",
+                deviceMake = "Apple",
+                deviceModel = "iPhone16,2",
+                osName = "iPhone",
+                osVersion = "18.0.0.22A3354",
+            ),
         )
         var playerRoot: JsonObject? = null
         var chosenUa = webUa
+        var chosenClientName = ""
         var lastPlayabilityReason: String? = null
-        for ((name, ver, ua) in clients) {
+        for (spec in clients) {
             val payload = buildJsonObject {
                 putJsonObject("context") {
                     putJsonObject("client") {
-                        put("clientName", name)
-                        put("clientVersion", ver)
+                        put("clientName", spec.name)
+                        put("clientVersion", spec.version)
                         put("hl", "en")
-                        put("gl", "US")
+                        put("gl", "IN")
+                        spec.deviceMake?.let { put("deviceMake", it) }
+                        spec.deviceModel?.let { put("deviceModel", it) }
+                        spec.osName?.let { put("osName", it) }
+                        spec.osVersion?.let { put("osVersion", it) }
+                        spec.androidSdk?.let { put("androidSdkVersion", it) }
                     }
                 }
                 put("videoId", item.id)
                 put("contentCheckOk", true)
                 put("racyCheckOk", true)
             }
-            val resp = post("https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false", payload, userAgent = ua)
+            val resp = post("https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false", payload, userAgent = spec.ua)
             val ps = resp?.get("playabilityStatus").asObj()
             val status = ps?.str("status")
             val reason = ps?.str("reason")
                 ?: ps?.get("messages")?.asArr()?.firstOrNull()?.runsText()?.takeIf { it.isNotBlank() }
                 ?: ps?.get("errorScreen")?.asObj()?.get("playerErrorMessageRenderer")?.asObj()?.get("reason")?.runsText()?.takeIf { it.isNotBlank() }
             if (!status.isNullOrBlank() && status != "OK") {
-                lastPlayabilityReason = listOfNotNull(status, reason).joinToString(": ")
+                lastPlayabilityReason = "[${spec.name}] ${listOfNotNull(status, reason).joinToString(": ")}"
             }
-            if (resp?.get("streamingData").asObj() != null) {
+            val sd = resp?.get("streamingData").asObj()
+            val hasDirectUrl = sd != null && (
+                sd["adaptiveFormats"].asArr().orEmpty().any { it.asObj()?.str("url") != null } ||
+                    sd["formats"].asArr().orEmpty().any { it.asObj()?.str("url") != null } ||
+                    !sd.str("hlsManifestUrl").isNullOrBlank()
+                )
+            if (hasDirectUrl) {
                 playerRoot = resp
-                chosenUa = ua
+                chosenUa = spec.ua
+                chosenClientName = spec.name
                 break
+            } else if (sd != null && lastPlayabilityReason == null) {
+                lastPlayabilityReason = "[${spec.name}] streamingData returned cipher-only formats (signatureCipher requires JS decipherer)"
             }
         }
 
         val streaming = playerRoot?.get("streamingData").asObj()
             ?: error(
-                "No streamingData returned for video '${item.id}'" +
+                "No playable streamingData returned for video '${item.id}'" +
                     (lastPlayabilityReason?.let { " ($it)" } ?: " — video may be restricted or unavailable."),
             )
         val playabilityReasonSuffix = playerRoot?.get("playabilityStatus").asObj()?.let { ps ->
             val st = ps.str("status")
             val rsn = ps.str("reason")
-            if (!st.isNullOrBlank() && st != "OK") " [playabilityStatus: $st${rsn?.let { ": $it" }.orEmpty()}]" else ""
+            val clientTag = if (chosenClientName.isNotBlank()) " client=$chosenClientName" else ""
+            if (!st.isNullOrBlank() && st != "OK") " [playabilityStatus: $st${rsn?.let { ": $it" }.orEmpty()}$clientTag]" else " [$clientTag]".trimEnd()
         }.orEmpty()
 
         val adaptive = runCatching {
@@ -222,13 +272,13 @@ class YouTubeVideoProvider(
         val muxedFormats = runCatching {
             streaming["formats"].asArr().orEmpty().mapNotNull { it.asObj() }
         }.getOrDefault(emptyList())
-        val allFormats = if (adaptive.isNotEmpty()) adaptive else muxedFormats
 
-        // Video quality ladder up to 4K 2160p60 (deduped by height+fps, preferring highest bitrate)
+        // Video quality ladder up to 4K 2160p60. Keep H.264 (avc1) prioritized per resolution for smooth HW decode,
+        // AND keep progressive muxed formats (itag 18/22) at the end as ultra-reliable fallbacks!
         val qualities = runCatching {
-            allFormats.mapIndexedNotNull { idx, f ->
-                val mime = f.str("mimeType") ?: return@mapIndexedNotNull null
-                if (!mime.startsWith("video/")) return@mapIndexedNotNull null
+            val adaptiveQuals = adaptive.mapIndexedNotNull { idx, f ->
+                val mimeFull = f.str("mimeType") ?: return@mapIndexedNotNull null
+                if (!mimeFull.startsWith("video/")) return@mapIndexedNotNull null
                 val height = f.int("height") ?: return@mapIndexedNotNull null
                 val fps = f.int("fps") ?: 30
                 val url = f.str("url") ?: return@mapIndexedNotNull null
@@ -239,53 +289,90 @@ class YouTubeVideoProvider(
                         else -> ""
                     }
                 }.orEmpty()
+                val isAvc = mimeFull.contains("avc1", ignoreCase = true)
                 val label = buildString {
                     append("${height}p")
                     if (fps >= 50) append(fps)
                     if (colorInfoText.contains("BT2020", ignoreCase = true)) append(" HDR")
+                    if (!isAvc && mimeFull.contains("vp9", ignoreCase = true)) append(" VP9")
+                    if (!isAvc && mimeFull.contains("av01", ignoreCase = true)) append(" AV1")
                 }
                 val bitrate = runCatching { f.long("bitrate") ?: 0L }.getOrDefault(0L)
+                Triple(
+                    isAvc,
+                    VideoQualityOption(
+                        id = "${height}_${fps}_${f.int("itag") ?: idx}",
+                        label = label,
+                        height = height,
+                        fps = fps,
+                        url = url,
+                        mimeType = mimeFull.substringBefore(';').ifBlank { "video/mp4" },
+                        bitrateBps = bitrate,
+                    ),
+                    f.int("itag") ?: idx,
+                )
+            }
+                .sortedWith(
+                    compareByDescending<Triple<Boolean, VideoQualityOption, Int>> { it.first }
+                        .thenByDescending { it.second.height }
+                        .thenByDescending { it.second.fps }
+                        .thenByDescending { it.second.bitrateBps },
+                )
+                .map { it.second }
+                .distinctBy { "${it.height}_${it.fps}_${it.mimeType}" }
+
+            val muxedQuals = muxedFormats.mapIndexedNotNull { idx, f ->
+                val mimeFull = f.str("mimeType") ?: return@mapIndexedNotNull null
+                val height = f.int("height") ?: 360
+                val fps = f.int("fps") ?: 30
+                val url = f.str("url") ?: return@mapIndexedNotNull null
+                val bitrate = runCatching { f.long("bitrate") ?: 0L }.getOrDefault(0L)
                 VideoQualityOption(
-                    id = "${height}_${fps}_${f.int("itag") ?: idx}",
-                    label = label,
+                    id = "muxed_${height}_${f.int("itag") ?: idx}",
+                    label = "${height}p (Muxed)",
                     height = height,
                     fps = fps,
                     url = url,
-                    mimeType = mime.substringBefore(';').ifBlank { "video/mp4" },
+                    mimeType = mimeFull.substringBefore(';').ifBlank { "video/mp4" },
                     bitrateBps = bitrate,
                 )
-            }
-                .sortedWith(compareByDescending<VideoQualityOption> { it.height }.thenByDescending { it.fps }.thenByDescending { it.bitrateBps })
-                .distinctBy { "${it.height}_${it.fps}" }
+            }.sortedByDescending { it.height }
+
+            adaptiveQuals + muxedQuals
         }.getOrElse { e ->
-            error("Failed parsing streamingData.adaptiveFormats (video qualities): ${e.message}$playabilityReasonSuffix")
+            error("Failed parsing streamingData formats (video qualities): ${e.message}$playabilityReasonSuffix")
         }
 
-        // Separate audio tracks (preserving original vs dubbed)
+        // Separate audio tracks (preserving original vs dubbed; prefer mp4a/AAC first for widest Media3 compat)
         val audioTracks = runCatching {
-            allFormats.mapNotNull { f ->
-                val mime = f.str("mimeType") ?: return@mapNotNull null
-                if (!mime.startsWith("audio/") && !mime.contains("mp4a") && !mime.contains("opus")) return@mapNotNull null
+            adaptive.mapNotNull { f ->
+                val mimeFull = f.str("mimeType") ?: return@mapNotNull null
+                if (!mimeFull.startsWith("audio/")) return@mapNotNull null
                 val url = f.str("url") ?: return@mapNotNull null
                 val at = f["audioTrack"].asObj()
                 val displayName = at?.str("displayName") ?: "Audio"
                 val lang = at?.str("id")?.substringBefore('.') ?: "und"
                 val isOrig = displayName.contains("original", true) || at?.bool("audioIsDefault") == true
                 val isDub = displayName.contains("dub", true) || (!isOrig && at != null)
+                val isMp4a = mimeFull.contains("mp4a", ignoreCase = true)
                 val bitrate = f.long("bitrate") ?: 0L
                 val kbps = (bitrate / 1000L).toInt()
                 VideoAudioTrack(
                     id = f.int("itag")?.toString() ?: url.hashCode().toString(),
-                    label = "$displayName (${kbps} kbps)",
+                    label = "$displayName (${kbps} kbps${if (isMp4a) " AAC" else " Opus"})",
                     languageCode = lang,
                     isOriginal = isOrig,
                     isDubbed = isDub,
                     url = url,
-                    mimeType = mime.substringBefore(';').ifBlank { "audio/mp4" },
+                    mimeType = mimeFull.substringBefore(';').ifBlank { "audio/mp4" },
                     bitrateBps = bitrate,
                 )
             }
-                .sortedWith(compareByDescending<VideoAudioTrack> { it.isOriginal }.thenByDescending { it.bitrateBps })
+                .sortedWith(
+                    compareByDescending<VideoAudioTrack> { it.isOriginal }
+                        .thenByDescending { it.mimeType.startsWith("audio/mp4") }
+                        .thenByDescending { it.bitrateBps },
+                )
         }.getOrElse { e ->
             error("Failed parsing streamingData.adaptiveFormats (audio tracks): ${e.message}$playabilityReasonSuffix")
         }
@@ -360,7 +447,12 @@ class YouTubeVideoProvider(
             storyboard = storyboard,
             hlsManifestUrl = hls,
             relatedVideos = related,
-            headers = mapOf("User-Agent" to chosenUa),
+            headers = mapOf(
+                "User-Agent" to chosenUa,
+                "Origin" to "https://www.youtube.com",
+                "Referer" to "https://www.youtube.com/",
+                "Accept" to "*/*",
+            ),
             liveChatContinuation = liveChatCont,
         )
     }

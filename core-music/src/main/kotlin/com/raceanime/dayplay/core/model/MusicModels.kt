@@ -239,6 +239,9 @@ data class SettingItem(
     val defaultValue: String = "",
     val options: List<SettingOption> = emptyList(),
     val value: String = defaultValue,
+    val min: Float = 0f,
+    val max: Float = 100f,
+    val steps: Int = 0,
 )
 
 @Serializable
@@ -248,6 +251,8 @@ enum class SettingKind {
     SECRET,
     SELECT,
     NUMBER,
+    SLIDER,
+    CATEGORY,
     ACTION,
     INFO,
 }

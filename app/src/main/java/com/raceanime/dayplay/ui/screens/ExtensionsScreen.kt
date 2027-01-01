@@ -2,6 +2,9 @@ package com.raceanime.dayplay.ui.screens
 
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.webkit.CookieManager
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -31,6 +34,7 @@ import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.Login
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
@@ -44,6 +48,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.ScrollableTabRow
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
@@ -52,6 +57,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -64,14 +70,18 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import com.raceanime.dayplay.DayPlayApp
 import com.raceanime.dayplay.core.model.SettingItem
 import com.raceanime.dayplay.core.model.SettingKind
+import com.raceanime.dayplay.core.provider.AuthProvider
 import com.raceanime.dayplay.core.provider.SettingsProvider
 import com.raceanime.dayplay.core.repo.CompatibilityStatus
 import com.raceanime.dayplay.core.repo.ExtensionFormat
 import com.raceanime.dayplay.core.repo.InstalledExtension
+import com.raceanime.dayplay.extensions.EchoEapkProviderAdapter
 import com.raceanime.dayplay.extensions.InstallFailureException
+import com.raceanime.dayplay.extensions.formatThrowable
 import com.raceanime.dayplay.ui.components.GlassCard
 import com.raceanime.dayplay.ui.theme.DayPlayColors
 import kotlinx.coroutines.launch
@@ -364,7 +374,8 @@ fun ExtensionsScreen(app: DayPlayApp) {
                                         }
                                     }
                                     Switch(
-                                        checked = ext.enabled,
+                                        checked = ext.enabled && ext.compatibility != CompatibilityStatus.INCOMPATIBLE_API,
+                                        enabled = ext.compatibility != CompatibilityStatus.INCOMPATIBLE_API,
                                         onCheckedChange = { checked -> scope.launch { app.registry.toggleExtensionEnabled(ext, checked) } },
                                     )
                                 }
@@ -530,35 +541,238 @@ fun ExtensionsScreen(app: DayPlayApp) {
     }
 
     settingsExt?.let { ext ->
-        val provider = app.registry.providerForInstalled(ext) as? SettingsProvider
-        var schema by remember(ext.id) { mutableStateOf<List<SettingItem>>(emptyList()) }
-        LaunchedEffect(ext.id) {
-            schema = runCatching { provider?.getSettingsSchema().orEmpty() }.getOrDefault(emptyList())
+        val rawProvider = app.registry.providerForInstalled(ext)
+        val provider = rawProvider as? SettingsProvider
+        val authProvider = rawProvider as? AuthProvider
+        val eapkLoginUrl = (rawProvider as? EchoEapkProviderAdapter)?.webViewLoginUrl
+        val cannotLoadReason = when {
+            ext.compatibility == CompatibilityStatus.INCOMPATIBLE_API -> ext.loadError ?: ext.compatibilityNote ?: "Incompatible API"
+            !ext.enabled -> "Extension is disabled. Enable it to inspect its settings."
+            ext.loadError != null -> ext.loadError
+            rawProvider == null -> "Extension runtime is not currently loaded."
+            else -> null
         }
+
+        var schema by remember(ext.id) { mutableStateOf<List<SettingItem>>(emptyList()) }
+        var schemaError by remember(ext.id) { mutableStateOf<String?>(null) }
+        var loadingSchema by remember(ext.id) { mutableStateOf(cannotLoadReason == null && provider != null) }
+        var showWebLogin by remember(ext.id) { mutableStateOf(false) }
+        var loginStatus by remember(ext.id) { mutableStateOf<String?>(null) }
+        var webCurrentUrl by remember(ext.id) { mutableStateOf(eapkLoginUrl.orEmpty()) }
+
+        LaunchedEffect(ext.id, rawProvider) {
+            if (cannotLoadReason != null || provider == null) {
+                loadingSchema = false
+                return@LaunchedEffect
+            }
+            loadingSchema = true
+            runCatching { provider.getSettingsSchema() }
+                .onSuccess {
+                    schema = it
+                    schemaError = null
+                }
+                .onFailure {
+                    schemaError = formatThrowable(it)
+                }
+            loadingSchema = false
+        }
+
+        if (showWebLogin && !eapkLoginUrl.isNullOrBlank() && authProvider != null) {
+            AlertDialog(
+                onDismissRequest = { showWebLogin = false },
+                title = { Text("Sign in to ${ext.name}") },
+                text = {
+                    AndroidView(
+                        modifier = Modifier.fillMaxWidth().height(380.dp),
+                        factory = { ctx ->
+                            WebView(ctx).apply {
+                                settings.javaScriptEnabled = true
+                                settings.domStorageEnabled = true
+                                CookieManager.getInstance().setAcceptCookie(true)
+                                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                                webViewClient = object : WebViewClient() {
+                                    override fun onPageFinished(view: WebView?, url: String?) {
+                                        if (!url.isNullOrBlank()) webCurrentUrl = url
+                                    }
+                                }
+                                loadUrl(eapkLoginUrl)
+                            }
+                        },
+                    )
+                },
+                confirmButton = {
+                    Button(onClick = {
+                        scope.launch {
+                            val rawCookie = CookieManager.getInstance().getCookie(webCurrentUrl.ifBlank { eapkLoginUrl }).orEmpty()
+                            val cookieMap = rawCookie.split(';')
+                                .mapNotNull { part ->
+                                    val idx = part.indexOf('=')
+                                    if (idx <= 0) null else part.substring(0, idx).trim() to part.substring(idx + 1).trim()
+                                }
+                                .toMap()
+                            authProvider.completeWebLogin("webview", cookieMap, webCurrentUrl.ifBlank { eapkLoginUrl })
+                                .onSuccess { name ->
+                                    loginStatus = "Signed in as $name"
+                                    showWebLogin = false
+                                }
+                                .onFailure { err ->
+                                    loginStatus = "Login error: ${formatThrowable(err)}"
+                                    showWebLogin = false
+                                }
+                        }
+                    }) { Text("Complete Login") }
+                },
+                dismissButton = { TextButton(onClick = { showWebLogin = false }) { Text("Cancel") } },
+            )
+        }
+
         AlertDialog(
             onDismissRequest = { settingsExt = null },
             title = { Text("${ext.name} Settings") },
             text = {
-                if (schema.isEmpty()) {
-                    Text("This extension exposes no custom settings schema.")
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        schema.forEach { s ->
-                            when (s.kind) {
-                                SettingKind.SWITCH -> {
-                                    var v by remember { mutableStateOf(s.value.toBooleanStrictOrNull() ?: false) }
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                        Text(s.title, modifier = Modifier.weight(1f))
-                                        Switch(checked = v, onCheckedChange = { nv -> v = nv; scope.launch { provider?.updateSetting(s.key, nv.toString()) } })
+                LazyColumn(modifier = Modifier.height(340.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (cannotLoadReason != null) {
+                        item {
+                            Text(
+                                "Cannot load settings because this extension failed to load:\n\n$cannotLoadReason",
+                                color = DayPlayColors.Danger,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
+                    } else if (schemaError != null) {
+                        item {
+                            Text(
+                                "Failed reading settings schema:\n$schemaError",
+                                color = DayPlayColors.Danger,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
+                    } else if (loadingSchema) {
+                        item { Text("Loading extension settings…", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    } else {
+                        if (authProvider != null && authProvider.authMethods.isNotEmpty()) {
+                            item {
+                                GlassCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(
+                                            if (authProvider.isSignedIn) "Account: ${authProvider.accountLabel ?: "Signed in"}" else "Account Login",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            if (!eapkLoginUrl.isNullOrBlank()) {
+                                                Button(onClick = { showWebLogin = true }) {
+                                                    Icon(Icons.Rounded.Login, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text("WebView Login")
+                                                }
+                                            }
+                                            if (authProvider.isSignedIn) {
+                                                OutlinedButton(onClick = {
+                                                    scope.launch {
+                                                        authProvider.signOut()
+                                                        loginStatus = "Signed out."
+                                                    }
+                                                }) { Text("Sign Out") }
+                                            }
+                                        }
+                                        loginStatus?.let { msg ->
+                                            Text(msg, style = MaterialTheme.typography.labelSmall, color = if (msg.startsWith("Login error")) DayPlayColors.Danger else DayPlayColors.Teal)
+                                        }
                                     }
                                 }
-                                SettingKind.TEXT, SettingKind.SECRET -> {
-                                    var v by remember { mutableStateOf(s.value) }
-                                    OutlinedTextField(value = v, onValueChange = { v = it }, label = { Text(s.title) }, singleLine = true)
-                                    TextButton(onClick = { scope.launch { provider?.updateSetting(s.key, v) } }) { Text("Save ${s.title}") }
+                            }
+                        }
+                        if (schema.isEmpty()) {
+                            item { Text("Extension exposes no settings.", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        } else {
+                            items(schema, key = { "${it.kind.name}_${it.key}_${it.title}" }) { s ->
+                                when (s.kind) {
+                                    SettingKind.CATEGORY -> {
+                                        Text(
+                                            s.title,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.padding(top = 6.dp),
+                                        )
+                                    }
+                                    SettingKind.SWITCH -> {
+                                        var v by remember(ext.id, s.key) { mutableStateOf(s.value.toBooleanStrictOrNull() ?: false) }
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                                Text(s.title, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+                                                if (s.description.isNotBlank()) Text(s.description, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                            Switch(checked = v, onCheckedChange = { nv ->
+                                                v = nv
+                                                scope.launch { provider?.updateSetting(s.key, nv.toString()) }
+                                            })
+                                        }
+                                    }
+                                    SettingKind.SELECT -> {
+                                        var selected by remember(ext.id, s.key) { mutableStateOf(s.value) }
+                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Text(s.title, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+                                            if (s.description.isNotBlank()) Text(s.description, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                items(s.options) { opt ->
+                                                    FilterChip(
+                                                        selected = selected == opt.value,
+                                                        onClick = {
+                                                            selected = opt.value
+                                                            scope.launch { provider?.updateSetting(s.key, opt.value) }
+                                                        },
+                                                        label = { Text(opt.label) },
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    SettingKind.SLIDER -> {
+                                        var sliderVal by remember(ext.id, s.key) {
+                                            mutableFloatStateOf(s.value.toFloatOrNull() ?: s.defaultValue.toFloatOrNull() ?: s.min)
+                                        }
+                                        Column {
+                                            Text("${s.title}: ${sliderVal.toInt()}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+                                            if (s.description.isNotBlank()) Text(s.description, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Slider(
+                                                value = sliderVal.coerceIn(s.min, s.max),
+                                                onValueChange = { sliderVal = it },
+                                                onValueChangeFinished = { scope.launch { provider?.updateSetting(s.key, sliderVal.toInt().toString()) } },
+                                                valueRange = s.min..s.max,
+                                                steps = s.steps.coerceAtLeast(0),
+                                            )
+                                        }
+                                    }
+                                    SettingKind.TEXT, SettingKind.SECRET, SettingKind.NUMBER -> {
+                                        var v by remember(ext.id, s.key) { mutableStateOf(s.value) }
+                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            OutlinedTextField(
+                                                value = v,
+                                                onValueChange = { v = it },
+                                                label = { Text(s.title) },
+                                                supportingText = if (s.description.isNotBlank()) ({ Text(s.description) }) else null,
+                                                singleLine = true,
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                            TextButton(onClick = { scope.launch { provider?.updateSetting(s.key, v) } }) { Text("Save ${s.title}") }
+                                        }
+                                    }
+                                    SettingKind.ACTION -> {
+                                        OutlinedButton(onClick = {
+                                            scope.launch {
+                                                provider?.invokeAction(s.key)
+                                                runCatching { provider?.getSettingsSchema().orEmpty() }.onSuccess { schema = it }
+                                            }
+                                        }) { Text(s.title) }
+                                    }
+                                    SettingKind.INFO -> {
+                                        Column {
+                                            Text(s.title, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+                                            if (s.description.isNotBlank()) Text(s.description, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
                                 }
-                                SettingKind.ACTION -> Button(onClick = { scope.launch { provider?.invokeAction(s.key) } }) { Text(s.title) }
-                                else -> Text("${s.title}: ${s.description}", style = MaterialTheme.typography.bodyMedium)
                             }
                         }
                     }

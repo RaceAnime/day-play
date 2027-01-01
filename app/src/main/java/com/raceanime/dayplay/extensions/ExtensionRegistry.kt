@@ -2,6 +2,7 @@ package com.raceanime.dayplay.extensions
 
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import com.raceanime.dayplay.BuildConfig
 import com.raceanime.dayplay.core.extras.LyricsAggregator
 import com.raceanime.dayplay.core.model.CanvasInfo
@@ -55,6 +56,21 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.util.UUID
+
+/**
+ * Formats any Throwable with its class name, message, and root cause so errors are never
+ * swallowed into a generic `"Load failed"` string.
+ */
+fun formatThrowable(err: Throwable): String {
+    val chain = generateSequence(err) { it.cause }.take(6).toList()
+    val primary = "${err::class.java.simpleName}: ${err.message?.takeIf { it.isNotBlank() } ?: err.toString()}"
+    val root = chain.lastOrNull()
+    return if (root != null && root !== err) {
+        "$primary | Cause: ${root::class.java.simpleName}: ${root.message?.takeIf { it.isNotBlank() } ?: root.toString()}"
+    } else {
+        primary
+    }
+}
 
 /**
  * Rich install failure carrying exact URL, HTTP status, headers, and body snippet
@@ -114,7 +130,10 @@ class ExtensionRegistry(
                 if (ext.format in setOf(ExtensionFormat.EAPK, ExtensionFormat.JAR_APK) && file.exists() && file.canWrite()) {
                     EchoEapkLoader.ensureReadOnlyDex(file)
                 }
-                val err = runCatching { activateExtension(ext) }.getOrElse { it.message ?: "Load failed" }
+                val err = runCatching { activateExtension(ext) }.getOrElse { t ->
+                    Log.e("DayPlayExt", "Exception activating ${ext.name} (${ext.format.label})", t)
+                    formatThrowable(t)
+                }
                 val updated = applyActivationResult(ext, err)
                 if (updated != ext) {
                     store.upsertInstalledExtension(updated)
@@ -699,8 +718,9 @@ class ExtensionRegistry(
         if (ext.format == ExtensionFormat.EWASM && protoMatch != null) {
             val protoVer = protoMatch.groupValues[1]
             return ext.copy(
+                enabled = false,
                 compatibility = CompatibilityStatus.INCOMPATIBLE_API,
-                compatibilityNote = "Protocol v$protoVer (unsupported by host v2). Update or rebuild for Echo SDK 1.1+.",
+                compatibilityNote = "Incompatible API (protocol v$protoVer; host requires v2). Update or rebuild extension for Echo SDK 1.1+.",
                 loadError = error,
             )
         }
@@ -730,7 +750,10 @@ class ExtensionRegistry(
                 }
                 null
             },
-            onFailure = { err -> err.message ?: "Load failed" },
+            onFailure = { err ->
+                Log.e("DayPlayExt", "Failed activating '${ext.name}' (${ext.format.label}): ${formatThrowable(err)}", err)
+                formatThrowable(err)
+            },
         )
     }
 

@@ -61,13 +61,39 @@ jobs:
         run: |
           ./gradlew :app:assembleRelease --no-daemon --stacktrace
 
-      - name: Verify APK signing certificate & checksum
+      - name: Verify APK signing certificate, R8 kept APIs & checksum
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p dist
           cp app/build/outputs/apk/release/app-release.apk dist/DayPlay-universal.apk
           "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs dist/DayPlay-universal.apk
+          DEXDUMP="$ANDROID_HOME/build-tools/37.0.0/dexdump"
+          mkdir -p "$RUNNER_TEMP/dexcheck"
+          unzip -oq dist/DayPlay-universal.apk 'classes*.dex' -d "$RUNNER_TEMP/dexcheck"
+          python3 - "$DEXDUMP" "$RUNNER_TEMP/dexcheck" <<'PY'
+          import glob, os, subprocess, sys
+          dexdump, ddir = sys.argv[1], sys.argv[2]
+          found = {"intrinsics_check": False, "okhttp": False, "okio": False, "jsoup": False, "echo": False}
+          for path in sorted(glob.glob(os.path.join(ddir, "classes*.dex"))):
+              out = subprocess.check_output([dexdump, path], text=True, errors="replace")
+              if "Class descriptor  : 'Lokhttp3/OkHttpClient;'" in out:
+                  found["okhttp"] = True
+              if "Class descriptor  : 'Lokio/Buffer;'" in out:
+                  found["okio"] = True
+              if "Class descriptor  : 'Lorg/jsoup/Jsoup;'" in out:
+                  found["jsoup"] = True
+              if "Class descriptor  : 'Ldev/brahmkshatriya/echo/common/clients/ExtensionClient;'" in out:
+                  found["echo"] = True
+              if "Class descriptor  : 'Lkotlin/jvm/internal/Intrinsics;'" in out:
+                  block = out.split("Class descriptor  : 'Lkotlin/jvm/internal/Intrinsics;'", 1)[1]
+                  block = block.split("Class descriptor  :", 1)[0]
+                  if "name          : 'checkNotNullParameter'" in block and "(Ljava/lang/Object;Ljava/lang/String;)V" in block:
+                      found["intrinsics_check"] = True
+                      print(f"OK: Lkotlin/jvm/internal/Intrinsics;->checkNotNullParameter(Ljava/lang/Object;Ljava/lang/String;)V kept in {os.path.basename(path)}")
+          print("Host API check:", found)
+          assert all(found.values()), f"Missing required host APIs in base.apk: {found}"
+          PY
           (cd dist && sha256sum DayPlay-universal.apk > SHA256SUMS.txt)
           ls -lh dist/
 

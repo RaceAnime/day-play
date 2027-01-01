@@ -1,13 +1,17 @@
 package com.raceanime.dayplay.player
 
 import android.content.Context
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import com.raceanime.dayplay.core.extras.SponsorBlockClient
@@ -64,6 +68,8 @@ data class VideoPlayerState(
 /**
  * Dedicated Media3 ExoPlayer controller for Video mode supporting:
  *  - MergingMediaSource for up to 4K60 video + separate original/dubbed audio tracks
+ *  - Automatic fallback across adaptive qualities -> muxed progressive -> HLS
+ *  - Detailed PlaybackException diagnostics (errorCodeName, HTTP status, host, MIME type)
  *  - Surviving CC caption overlay cues across quality switches
  *  - SponsorBlock segment skipping & DeArrow clean titles
  *  - Speed/pitch, loop, autoplay, GPU ColorMatrix adjustment presets
@@ -78,11 +84,16 @@ class VideoPlayerController(
     private val sponsorBlockClient: SponsorBlockClient,
     private val musicPlayer: PlayerController,
 ) {
+    private companion object {
+        const val TAG = "DayPlayVideo"
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     var exoPlayer: ExoPlayer? = null
         private set
     private var progressJob: Job? = null
     private var loadJob: Job? = null
+    private val attemptedFallbackKeys = mutableSetOf<String>()
 
     private val _state = MutableStateFlow(VideoPlayerState())
     val state: StateFlow<VideoPlayerState> = _state.asStateFlow()
@@ -90,6 +101,7 @@ class VideoPlayerController(
     fun ensurePlayer(): ExoPlayer {
         exoPlayer?.let { return it }
         val p = ExoPlayer.Builder(context)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .build()
             .apply {
                 addListener(object : Player.Listener {
@@ -104,6 +116,9 @@ class VideoPlayerController(
                                 durationMs = duration.takeIf { d -> d > 0 } ?: it.durationMs,
                             )
                         }
+                        if (playbackState == Player.STATE_READY) {
+                            _state.update { it.copy(error = null) }
+                        }
                         if (playbackState == Player.STATE_ENDED) {
                             val s = _state.value
                             if (s.loopEnabled) {
@@ -115,7 +130,12 @@ class VideoPlayerController(
                     }
 
                     override fun onPlayerError(error: PlaybackException) {
-                        _state.update { it.copy(error = error.message ?: "Video playback error", isBuffering = false) }
+                        val detail = describePlaybackError(error)
+                        Log.e(TAG, "Playback error: $detail", error)
+                        if (tryNextFallback()) {
+                            return
+                        }
+                        _state.update { it.copy(error = detail, isBuffering = false) }
                     }
                 })
             }
@@ -124,7 +144,74 @@ class VideoPlayerController(
         return p
     }
 
+    private fun describePlaybackError(error: PlaybackException): String {
+        val s = _state.value
+        val q = s.selectedQuality
+        val a = s.selectedAudio
+        val cause = error.cause
+        val httpDetail = when (cause) {
+            is HttpDataSource.InvalidResponseCodeException -> {
+                val host = runCatching { cause.dataSpec.uri.host }.getOrNull().orEmpty()
+                "HTTP ${cause.responseCode} ${cause.responseMessage.orEmpty().trim()} ($host)"
+            }
+            is HttpDataSource.HttpDataSourceException -> {
+                val host = runCatching { cause.dataSpec.uri.host }.getOrNull().orEmpty()
+                "${cause::class.java.simpleName}: ${cause.message ?: "network error"} ($host)"
+            }
+            null -> ""
+            else -> "${cause::class.java.simpleName}: ${cause.message.orEmpty()}"
+        }
+        return buildString {
+            append("${error.errorCodeName}")
+            if (httpDetail.isNotBlank()) append(" — $httpDetail")
+            else if (!error.message.isNullOrBlank()) append(" — ${error.message}")
+            if (q != null) append("\nStream: ${q.label} (${q.mimeType})")
+            if (a != null && q?.id?.startsWith("muxed_") != true) append(" + Audio: ${a.label} (${a.mimeType})")
+        }
+    }
+
+    private fun tryNextFallback(): Boolean {
+        val s = _state.value
+        val info = s.playbackInfo ?: return false
+        val pos = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: s.positionMs
+
+        // 1. Try another adaptive quality (preferring H.264 / lower resolution)
+        val nextAdaptive = info.videoQualities.firstOrNull { q ->
+            !q.id.startsWith("muxed_") && q.id !in attemptedFallbackKeys
+        }
+        if (nextAdaptive != null) {
+            Log.w(TAG, "Falling back to adaptive stream: ${nextAdaptive.label} (${nextAdaptive.mimeType})")
+            _state.update { it.copy(selectedQuality = nextAdaptive, isBuffering = true) }
+            loadMergedStreams(info, nextAdaptive, s.selectedAudio, pos)
+            return true
+        }
+
+        // 2. Try progressive muxed format (single video+audio URL, no MergingMediaSource)
+        val nextMuxed = info.videoQualities.firstOrNull { q ->
+            q.id.startsWith("muxed_") && q.id !in attemptedFallbackKeys
+        }
+        if (nextMuxed != null) {
+            Log.w(TAG, "Falling back to muxed progressive stream: ${nextMuxed.label}")
+            _state.update { it.copy(selectedQuality = nextMuxed, isBuffering = true) }
+            loadMergedStreams(info, nextMuxed, null, pos)
+            return true
+        }
+
+        // 3. Try HLS manifest
+        val hls = info.hlsManifestUrl
+        if (!hls.isNullOrBlank() && "hls" !in attemptedFallbackKeys) {
+            Log.w(TAG, "Falling back to HLS manifest")
+            attemptedFallbackKeys += "hls"
+            _state.update { it.copy(selectedQuality = null, isBuffering = true) }
+            loadMergedStreams(info, null, null, pos)
+            return true
+        }
+
+        return false
+    }
+
     fun openVideo(item: VideoItem) {
+        attemptedFallbackKeys.clear()
         _state.update {
             it.copy(
                 currentVideo = item,
@@ -142,7 +229,8 @@ class VideoPlayerController(
         loadJob = scope.launch {
             try {
                 val info = videoProvider.loadPlaybackInfo(item)
-                val q = info.videoQualities.firstOrNull { it.height <= 1080 } ?: info.videoQualities.firstOrNull()
+                val q = info.videoQualities.firstOrNull { !it.id.startsWith("muxed_") && it.height <= 1080 }
+                    ?: info.videoQualities.firstOrNull()
                 val a = info.audioTracks.firstOrNull { it.isOriginal } ?: info.audioTracks.firstOrNull()
                 _state.update {
                     it.copy(
@@ -182,7 +270,8 @@ class VideoPlayerController(
                     }
                 }
             } catch (e: Exception) {
-                _state.update { it.copy(error = e.message ?: "Failed to load video", isBuffering = false) }
+                Log.e(TAG, "Failed loading video playback info for ${item.id}", e)
+                _state.update { it.copy(error = e.message ?: e::class.java.simpleName, isBuffering = false) }
             }
         }
     }
@@ -190,15 +279,16 @@ class VideoPlayerController(
     fun selectQuality(q: VideoQualityOption) {
         val info = _state.value.playbackInfo ?: return
         val pos = exoPlayer?.currentPosition ?: 0L
-        _state.update { it.copy(selectedQuality = q) }
+        attemptedFallbackKeys.clear()
+        _state.update { it.copy(selectedQuality = q, error = null) }
         // Captions survive quality switches automatically because cues live in VideoPlayerState!
-        loadMergedStreams(info, q, _state.value.selectedAudio, startPosMs = pos)
+        loadMergedStreams(info, q, if (q.id.startsWith("muxed_")) null else _state.value.selectedAudio, startPosMs = pos)
     }
 
     fun selectAudio(a: VideoAudioTrack) {
         val info = _state.value.playbackInfo ?: return
         val pos = exoPlayer?.currentPosition ?: 0L
-        _state.update { it.copy(selectedAudio = a) }
+        _state.update { it.copy(selectedAudio = a, error = null) }
         loadMergedStreams(info, _state.value.selectedQuality, a, startPosMs = pos)
     }
 
@@ -228,24 +318,37 @@ class VideoPlayerController(
         startPosMs: Long,
     ) {
         val p = ensurePlayer()
+        // Register host-level headers so CDN 302 redirects & HLS segments always keep matching headers.
+        dataSourceFactory.registerHostHeaders("googlevideo.com", info.headers)
+        dataSourceFactory.registerHostHeaders("youtube.com", info.headers)
+
         val progressiveFactory = ProgressiveMediaSource.Factory(dataSourceFactory)
         val hlsUrl = info.hlsManifestUrl
-        if (quality != null && audio != null) {
-            dataSourceFactory.registerHeaders(quality.url, info.headers)
-            dataSourceFactory.registerHeaders(audio.url, info.headers)
-            val videoSrc = progressiveFactory.createMediaSource(MediaItem.fromUri(quality.url))
-            val audioSrc = progressiveFactory.createMediaSource(MediaItem.fromUri(audio.url))
-            p.setMediaSource(MergingMediaSource(videoSrc, audioSrc), startPosMs)
-        } else if (quality != null) {
-            dataSourceFactory.registerHeaders(quality.url, info.headers)
-            val videoSrc = progressiveFactory.createMediaSource(MediaItem.fromUri(quality.url))
-            p.setMediaSource(videoSrc, startPosMs)
-        } else if (hlsUrl != null) {
-            dataSourceFactory.registerHeaders(hlsUrl, info.headers)
-            p.setMediaItem(MediaItem.fromUri(hlsUrl), startPosMs)
-        } else {
-            _state.update { it.copy(error = "No playable video/audio formats returned", isBuffering = false) }
-            return
+        when {
+            quality != null && !quality.id.startsWith("muxed_") && audio != null -> {
+                attemptedFallbackKeys += quality.id
+                dataSourceFactory.registerHeaders(quality.url, info.headers)
+                dataSourceFactory.registerHeaders(audio.url, info.headers)
+                val videoSrc = progressiveFactory.createMediaSource(MediaItem.fromUri(quality.url))
+                val audioSrc = progressiveFactory.createMediaSource(MediaItem.fromUri(audio.url))
+                p.setMediaSource(MergingMediaSource(videoSrc, audioSrc), startPosMs)
+            }
+            quality != null -> {
+                attemptedFallbackKeys += quality.id
+                dataSourceFactory.registerHeaders(quality.url, info.headers)
+                val videoSrc = progressiveFactory.createMediaSource(MediaItem.fromUri(quality.url))
+                p.setMediaSource(videoSrc, startPosMs)
+            }
+            !hlsUrl.isNullOrBlank() -> {
+                attemptedFallbackKeys += "hls"
+                dataSourceFactory.registerHeaders(hlsUrl, info.headers)
+                val hlsSrc = HlsMediaSource.Factory(dataSourceFactory).createMediaSource(MediaItem.fromUri(hlsUrl))
+                p.setMediaSource(hlsSrc, startPosMs)
+            }
+            else -> {
+                _state.update { it.copy(error = "No playable video/audio formats returned", isBuffering = false) }
+                return
+            }
         }
         p.playbackParameters = PlaybackParameters(_state.value.speed, _state.value.pitch)
         p.prepare()
