@@ -10,6 +10,8 @@
 -keep class okio.** { *; }
 -keep class com.google.gson.** { *; }
 -keep class org.jsoup.** { *; }
+-keep class io.ktor.** { *; }
+-keep interface io.ktor.** { *; }
 -keep class dev.brahmkshatriya.echo.** { *; }
 -keep interface dev.brahmkshatriya.echo.** { *; }
 

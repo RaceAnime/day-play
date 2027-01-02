@@ -102,6 +102,18 @@ class YouTubeVideoProvider(
                     if (collected.size >= 18) break
                 }
             }
+            // 3. When Shorts: On is toggled, make sure real Shorts actually appear near the top/in-feed
+            if (showShorts && collected.count { it.isShort } < 3) {
+                val shortsBody = buildJsonObject {
+                    putWebContext()
+                    put("query", "#shorts trending")
+                }
+                val shRoot = post("https://www.youtube.com/youtubei/v1/search?prettyPrint=false", shortsBody)
+                if (shRoot != null) {
+                    val shorts = extractVideoRenderers(shRoot).filter { it.isShort }.take(8)
+                    collected.addAll(0, shorts)
+                }
+            }
             val distinct = collected.distinctBy { it.id }
             val filtered = if (showShorts) distinct else distinct.filterNot { it.isShort }
             if (filtered.isEmpty()) {
@@ -589,7 +601,10 @@ class YouTubeVideoProvider(
 
     private fun extractVideoRenderers(root: JsonObject): List<VideoItem> {
         val out = mutableListOf<VideoItem>()
-        for (r in findObjects(root, "videoRenderer") + findObjects(root, "compactVideoRenderer")) {
+        val standard = findObjects(root, "videoRenderer") +
+            findObjects(root, "compactVideoRenderer") +
+            findObjects(root, "gridVideoRenderer")
+        for (r in standard) {
             val vid = r.str("videoId") ?: continue
             val title = r["title"]?.runsText().orEmpty().ifBlank { continue }
             val channelRun = (r["ownerText"] ?: r["shortBylineText"] ?: r["longBylineText"])
@@ -598,7 +613,7 @@ class YouTubeVideoProvider(
             val lengthText = r["lengthText"]?.runsText().orEmpty()
             val isLive = lengthText.isBlank() && r["badges"]?.toString()?.contains("LIVE", true) == true
             val durSec = parseDurationSec(lengthText)
-            val isShort = title.contains("#shorts", true) || (durSec in 1..60 && r.toString().contains("/shorts/"))
+            val isShort = title.contains("#shorts", true) || r.toString().contains("/shorts/") || r.toString().contains("reelWatchEndpoint")
             out += VideoItem(
                 id = vid,
                 title = title,
@@ -611,6 +626,43 @@ class YouTubeVideoProvider(
                 publishedLabel = r["publishedTimeText"]?.runsText().orEmpty(),
                 isShort = isShort,
                 isLive = isLive,
+            )
+        }
+        // Classic Shorts renderer (`reelItemRenderer`)
+        for (r in findObjects(root, "reelItemRenderer")) {
+            val vid = r.str("videoId")
+                ?: r["navigationEndpoint"].asObj()?.get("reelWatchEndpoint").asObj()?.str("videoId")
+                ?: continue
+            val title = r["headline"]?.runsText().orEmpty().ifBlank { r["accessibility"].asObj()?.get("accessibilityData").asObj()?.str("label").orEmpty() }
+            if (title.isBlank()) continue
+            out += VideoItem(
+                id = vid,
+                title = title,
+                channelName = "Short",
+                thumbnailUrl = r["thumbnail"]?.bestThumb() ?: "https://i.ytimg.com/vi/$vid/oar2.jpg",
+                viewCountLabel = r["viewCountText"]?.runsText().orEmpty(),
+                isShort = true,
+            )
+        }
+        // Modern YouTube Shorts renderer (`shortsLockupViewModel`)
+        for (r in findObjects(root, "shortsLockupViewModel")) {
+            val vid = r["onTap"].asObj()?.get("innertubeCommand").asObj()?.get("reelWatchEndpoint").asObj()?.str("videoId")
+                ?: r.str("entityId")?.removePrefix("shorts-shelf-item-")
+                ?: continue
+            val overlay = r["overlayMetadata"].asObj()
+            val title = overlay?.get("primaryText").asObj()?.str("content")
+                ?: r["accessibilityText"]?.asPrim()?.contentOrNull.orEmpty()
+            if (title.isBlank()) continue
+            val views = overlay?.get("secondaryText").asObj()?.str("content").orEmpty()
+            val thumb = r["thumbnail"].asObj()?.get("sources").asArr()?.lastOrNull().asObj()?.str("url")
+                ?: "https://i.ytimg.com/vi/$vid/oar2.jpg"
+            out += VideoItem(
+                id = vid,
+                title = title,
+                channelName = "Short",
+                thumbnailUrl = thumb,
+                viewCountLabel = views,
+                isShort = true,
             )
         }
         return out.distinctBy { it.id }

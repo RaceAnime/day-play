@@ -9,7 +9,9 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
@@ -67,8 +69,10 @@ data class VideoPlayerState(
 
 /**
  * Dedicated Media3 ExoPlayer controller for Video mode supporting:
- *  - MergingMediaSource for up to 4K60 video + separate original/dubbed audio tracks
- *  - Automatic fallback across adaptive qualities -> muxed progressive -> HLS
+ *  - Synced DASH/HLS playback, muxed single-file MP4, and MergingMediaSource(true, true)
+ *  - Tuned DefaultLoadControl for fast startup and low rebuffering
+ *  - Auto-pauses Music player when opening a video to avoid audio-focus conflicts
+ *  - Automatic fallback across DASH -> HLS -> muxed progressive -> adaptive qualities
  *  - Detailed PlaybackException diagnostics (errorCodeName, HTTP status, host, MIME type)
  *  - Surviving CC caption overlay cues across quality switches
  *  - SponsorBlock segment skipping & DeArrow clean titles
@@ -100,8 +104,17 @@ class VideoPlayerController(
 
     fun ensurePlayer(): ExoPlayer {
         exoPlayer?.let { return it }
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs = */ 15_000,
+                /* maxBufferMs = */ 50_000,
+                /* bufferForPlaybackMs = */ 1_500,
+                /* bufferForPlaybackAfterRebufferMs = */ 3_000,
+            )
+            .build()
         val p = ExoPlayer.Builder(context)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .setLoadControl(loadControl)
             .build()
             .apply {
                 addListener(object : Player.Listener {
@@ -175,18 +188,27 @@ class VideoPlayerController(
         val info = s.playbackInfo ?: return false
         val pos = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: s.positionMs
 
-        // 1. Try another adaptive quality (preferring H.264 / lower resolution)
-        val nextAdaptive = info.videoQualities.firstOrNull { q ->
-            !q.id.startsWith("muxed_") && q.id !in attemptedFallbackKeys
-        }
-        if (nextAdaptive != null) {
-            Log.w(TAG, "Falling back to adaptive stream: ${nextAdaptive.label} (${nextAdaptive.mimeType})")
-            _state.update { it.copy(selectedQuality = nextAdaptive, isBuffering = true) }
-            loadMergedStreams(info, nextAdaptive, s.selectedAudio, pos)
+        // 1. Try DASH MPD manifest (synced adaptive)
+        val dash = info.dashMpdUrl
+        if (!dash.isNullOrBlank() && "dash" !in attemptedFallbackKeys) {
+            Log.w(TAG, "Falling back to DASH MPD manifest")
+            attemptedFallbackKeys += "dash"
+            _state.update { it.copy(selectedQuality = null, isBuffering = true) }
+            loadDash(info, dash, pos)
             return true
         }
 
-        // 2. Try progressive muxed format (single video+audio URL, no MergingMediaSource)
+        // 2. Try HLS manifest (synced adaptive)
+        val hls = info.hlsManifestUrl
+        if (!hls.isNullOrBlank() && "hls" !in attemptedFallbackKeys) {
+            Log.w(TAG, "Falling back to HLS manifest")
+            attemptedFallbackKeys += "hls"
+            _state.update { it.copy(selectedQuality = null, isBuffering = true) }
+            loadMergedStreams(info, null, null, pos)
+            return true
+        }
+
+        // 3. Try progressive muxed format (single video+audio URL, guaranteed A/V sync)
         val nextMuxed = info.videoQualities.firstOrNull { q ->
             q.id.startsWith("muxed_") && q.id !in attemptedFallbackKeys
         }
@@ -197,13 +219,14 @@ class VideoPlayerController(
             return true
         }
 
-        // 3. Try HLS manifest
-        val hls = info.hlsManifestUrl
-        if (!hls.isNullOrBlank() && "hls" !in attemptedFallbackKeys) {
-            Log.w(TAG, "Falling back to HLS manifest")
-            attemptedFallbackKeys += "hls"
-            _state.update { it.copy(selectedQuality = null, isBuffering = true) }
-            loadMergedStreams(info, null, null, pos)
+        // 4. Try another adaptive quality (preferring H.264 / lower resolution)
+        val nextAdaptive = info.videoQualities.firstOrNull { q ->
+            !q.id.startsWith("muxed_") && q.id !in attemptedFallbackKeys
+        }
+        if (nextAdaptive != null) {
+            Log.w(TAG, "Falling back to adaptive stream: ${nextAdaptive.label} (${nextAdaptive.mimeType})")
+            _state.update { it.copy(selectedQuality = nextAdaptive, isBuffering = true) }
+            loadMergedStreams(info, nextAdaptive, s.selectedAudio, pos)
             return true
         }
 
@@ -211,6 +234,8 @@ class VideoPlayerController(
     }
 
     fun openVideo(item: VideoItem) {
+        // Pause background Music playback so it never fights for audio focus with the video.
+        musicPlayer.pause()
         attemptedFallbackKeys.clear()
         _state.update {
             it.copy(
@@ -229,19 +254,63 @@ class VideoPlayerController(
         loadJob = scope.launch {
             try {
                 val info = videoProvider.loadPlaybackInfo(item)
-                val q = info.videoQualities.firstOrNull { !it.id.startsWith("muxed_") && it.height <= 1080 }
+                val preferredMuxed = info.videoQualities.firstOrNull { it.id.startsWith("muxed_") && it.height >= 720 }
+                    ?: info.videoQualities.firstOrNull { it.id.startsWith("muxed_") }
+                val preferredAdaptive = info.videoQualities.firstOrNull { !it.id.startsWith("muxed_") && it.height <= 720 }
+                    ?: info.videoQualities.firstOrNull { !it.id.startsWith("muxed_") && it.height <= 1080 }
                     ?: info.videoQualities.firstOrNull()
                 val a = info.audioTracks.firstOrNull { it.isOriginal } ?: info.audioTracks.firstOrNull()
-                _state.update {
-                    it.copy(
-                        currentVideo = info.item,
-                        playbackInfo = info,
-                        selectedQuality = q,
-                        selectedAudio = a,
-                        durationMs = info.item.durationSec * 1000L,
-                    )
+                // Prefer DASH/HLS for guaranteed A/V sync; else muxed 720p+ if present; else adaptive <=720p (less throttling!)
+                when {
+                    !info.dashMpdUrl.isNullOrBlank() -> {
+                        _state.update {
+                            it.copy(
+                                currentVideo = info.item,
+                                playbackInfo = info,
+                                selectedQuality = preferredAdaptive ?: preferredMuxed,
+                                selectedAudio = a,
+                                durationMs = info.item.durationSec * 1000L,
+                            )
+                        }
+                        loadDash(info, info.dashMpdUrl!!, 0L)
+                    }
+                    !info.hlsManifestUrl.isNullOrBlank() -> {
+                        _state.update {
+                            it.copy(
+                                currentVideo = info.item,
+                                playbackInfo = info,
+                                selectedQuality = preferredAdaptive ?: preferredMuxed,
+                                selectedAudio = a,
+                                durationMs = info.item.durationSec * 1000L,
+                            )
+                        }
+                        loadMergedStreams(info, null, null, 0L)
+                    }
+                    preferredMuxed != null -> {
+                        _state.update {
+                            it.copy(
+                                currentVideo = info.item,
+                                playbackInfo = info,
+                                selectedQuality = preferredMuxed,
+                                selectedAudio = a,
+                                durationMs = info.item.durationSec * 1000L,
+                            )
+                        }
+                        loadMergedStreams(info, preferredMuxed, null, 0L)
+                    }
+                    else -> {
+                        _state.update {
+                            it.copy(
+                                currentVideo = info.item,
+                                playbackInfo = info,
+                                selectedQuality = preferredAdaptive,
+                                selectedAudio = a,
+                                durationMs = info.item.durationSec * 1000L,
+                            )
+                        }
+                        loadMergedStreams(info, preferredAdaptive, a, 0L)
+                    }
                 }
-                loadMergedStreams(info, q, a, startPosMs = 0L)
 
                 // DeArrow clean title
                 if (store.getBool(DayPlayStore.KEY_DEARROW, false)) {
@@ -311,6 +380,23 @@ class VideoPlayerController(
         _state.update { it.copy(adjustments = adj) }
     }
 
+    private fun loadDash(
+        info: VideoPlaybackInfo,
+        dashUrl: String,
+        startPosMs: Long,
+    ) {
+        val p = ensurePlayer()
+        attemptedFallbackKeys += "dash"
+        dataSourceFactory.registerHostHeaders("googlevideo.com", info.headers)
+        dataSourceFactory.registerHostHeaders("youtube.com", info.headers)
+        dataSourceFactory.registerHeaders(dashUrl, info.headers)
+        val dashSrc = DashMediaSource.Factory(dataSourceFactory).createMediaSource(MediaItem.fromUri(dashUrl))
+        p.setMediaSource(dashSrc, startPosMs)
+        p.playbackParameters = PlaybackParameters(_state.value.speed, _state.value.pitch)
+        p.prepare()
+        p.playWhenReady = true
+    }
+
     private fun loadMergedStreams(
         info: VideoPlaybackInfo,
         quality: VideoQualityOption?,
@@ -331,7 +417,8 @@ class VideoPlayerController(
                 dataSourceFactory.registerHeaders(audio.url, info.headers)
                 val videoSrc = progressiveFactory.createMediaSource(MediaItem.fromUri(quality.url))
                 val audioSrc = progressiveFactory.createMediaSource(MediaItem.fromUri(audio.url))
-                p.setMediaSource(MergingMediaSource(videoSrc, audioSrc), startPosMs)
+                // adjustPeriodTimeOffsets=true & clipDurations=true keep separate adaptive tracks aligned!
+                p.setMediaSource(MergingMediaSource(true, true, videoSrc, audioSrc), startPosMs)
             }
             quality != null -> {
                 attemptedFallbackKeys += quality.id

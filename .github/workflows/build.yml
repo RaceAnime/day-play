@@ -74,7 +74,7 @@ jobs:
           python3 - "$DEXDUMP" "$RUNNER_TEMP/dexcheck" <<'PY'
           import glob, os, subprocess, sys
           dexdump, ddir = sys.argv[1], sys.argv[2]
-          found = {"intrinsics_check": False, "okhttp": False, "okio": False, "jsoup": False, "echo": False}
+          found = {"intrinsics_check": False, "okhttp": False, "okio": False, "jsoup": False, "echo": False, "ktor_expect_success": False}
           for path in sorted(glob.glob(os.path.join(ddir, "classes*.dex"))):
               out = subprocess.check_output([dexdump, path], text=True, errors="replace")
               if "Class descriptor  : 'Lokhttp3/OkHttpClient;'" in out:
@@ -91,6 +91,12 @@ jobs:
                   if "name          : 'checkNotNullParameter'" in block and "(Ljava/lang/Object;Ljava/lang/String;)V" in block:
                       found["intrinsics_check"] = True
                       print(f"OK: Lkotlin/jvm/internal/Intrinsics;->checkNotNullParameter(Ljava/lang/Object;Ljava/lang/String;)V kept in {os.path.basename(path)}")
+              if "Class descriptor  : 'Lio/ktor/client/HttpClientConfig;'" in out:
+                  block = out.split("Class descriptor  : 'Lio/ktor/client/HttpClientConfig;'", 1)[1]
+                  block = block.split("Class descriptor  :", 1)[0]
+                  if "name          : 'setExpectSuccess'" in block and "(Z)V" in block:
+                      found["ktor_expect_success"] = True
+                      print(f"OK: Lio/ktor/client/HttpClientConfig;->setExpectSuccess(Z)V kept in {os.path.basename(path)}")
           print("Host API check:", found)
           assert all(found.values()), f"Missing required host APIs in base.apk: {found}"
           PY

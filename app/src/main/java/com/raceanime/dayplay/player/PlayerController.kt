@@ -260,6 +260,10 @@ class PlayerController(
         if (p.isPlaying) p.pause() else p.play()
     }
 
+    fun pause() {
+        exoPlayer?.pause()
+    }
+
     fun seekTo(positionMs: Long) {
         exoPlayer?.seekTo(positionMs.coerceAtLeast(0L))
         _state.update { it.copy(positionMs = positionMs.coerceAtLeast(0L)) }

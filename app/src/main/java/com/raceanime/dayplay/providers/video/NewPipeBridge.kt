@@ -251,8 +251,9 @@ class NewPipeBridge(
             }.getOrDefault(emptyList())
 
             val hls = npInfo.hlsUrl?.takeIf { it.isNotBlank() }
-            if (qualities.isEmpty() && hls == null) {
-                error("NewPipeExtractor returned 0 video streams and no HLS manifest for ${item.id}")
+            val dash = npInfo.dashMpdUrl?.takeIf { it.isNotBlank() }
+            if (qualities.isEmpty() && hls == null && dash == null) {
+                error("NewPipeExtractor returned 0 video streams and no HLS/DASH manifest for ${item.id}")
             }
 
             VideoPlaybackInfo(
@@ -268,6 +269,7 @@ class NewPipeBridge(
                 captionTracks = captions,
                 chapters = chapters,
                 hlsManifestUrl = hls,
+                dashMpdUrl = dash,
                 relatedVideos = related,
                 headers = streamHeaders(),
             )

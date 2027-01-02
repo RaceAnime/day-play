@@ -111,6 +111,7 @@ class GoogleAuthManager(
             "Authorization" to "SAPISIDHASH ${ts}_$hash",
             "X-Origin" to origin,
             "Origin" to origin,
+            "X-Goog-AuthUser" to "0",
         )
     }
 

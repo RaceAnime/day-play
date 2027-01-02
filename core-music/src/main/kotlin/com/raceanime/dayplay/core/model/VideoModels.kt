@@ -96,6 +96,7 @@ data class VideoPlaybackInfo(
     val chapters: List<VideoChapter> = emptyList(),
     val storyboard: VideoStoryboard? = null,
     val hlsManifestUrl: String? = null,
+    val dashMpdUrl: String? = null,
     val relatedVideos: List<VideoItem> = emptyList(),
     val headers: Map<String, String> = emptyMap(),
     val liveChatContinuation: String? = null,

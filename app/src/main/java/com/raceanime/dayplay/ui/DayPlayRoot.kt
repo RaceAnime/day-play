@@ -132,7 +132,10 @@ fun DayPlayRoot(
                         Column(
                             modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
                         ) {
-                            if (playerState.currentTrack != null && !videoState.isPlayerOpen) {
+                            val showMini = playerState.currentTrack != null &&
+                                !videoState.isPlayerOpen &&
+                                (mode == AppMode.MUSIC || playerState.isPlaying)
+                            if (showMini) {
                                 MiniPlayerBar(
                                     state = playerState,
                                     onTogglePlay = { app.playerController.togglePlayPause() },

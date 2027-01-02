@@ -355,7 +355,8 @@ fun VideoSubscriptionsScreen(
         }
     }
 
-    LaunchedEffect(subs.size, showShorts) {
+    var reloadKey by remember { mutableIntStateOf(0) }
+    LaunchedEffect(subs.size, showShorts, reloadKey) {
         loading = true
         feed = app.videoProvider.loadSubscriptionsFeed(subs, showShorts)
         loading = false
@@ -363,7 +364,7 @@ fun VideoSubscriptionsScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().statusBarsPadding(),
-        contentPadding = PaddingValues(bottom = 170.dp),
+        contentPadding = PaddingValues(bottom = 200.dp),
     ) {
         item {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -384,13 +385,35 @@ fun VideoSubscriptionsScreen(
                 if (status != null) Text(status.orEmpty(), color = DayPlayColors.Teal, style = MaterialTheme.typography.bodyMedium)
             }
         }
-        if (loading) item { Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() } }
-        items(feed, key = { it.id }) { v ->
-            VideoCard(
-                item = v,
-                onClick = { app.videoPlayerController.openVideo(v) },
-                onChannelClick = { if (v.channelId.isNotBlank()) onOpenChannel(v.channelId) },
-            )
+        if (loading) {
+            item { Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() } }
+        } else if (feed.isEmpty()) {
+            item {
+                Column(modifier = Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        if (app.videoProvider.isSignedIn) {
+                            "No subscription videos found for this Google account yet. Subscribe to channels on YouTube, or import a NewPipe subscriptions JSON."
+                        } else {
+                            "No local subscriptions yet. Sign in with Google or import a NewPipe subscriptions JSON."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedButton(onClick = { reloadKey++ }) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Refresh")
+                    }
+                }
+            }
+        } else {
+            items(feed, key = { it.id }) { v ->
+                VideoCard(
+                    item = v,
+                    onClick = { app.videoPlayerController.openVideo(v) },
+                    onChannelClick = { if (v.channelId.isNotBlank()) onOpenChannel(v.channelId) },
+                )
+            }
         }
     }
 
