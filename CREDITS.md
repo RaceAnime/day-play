@@ -6,6 +6,8 @@ It is an independent Android music hub with zero third-party product branding in
 ## Direct Runtime Dependencies
 - **Echo SDK & NanoWasm Host (`dev.brahmkshatriya.echo:host`, `lib`, `nanowasm`)** — Copyright © Shivam Brahmkshatriya ([brahmkshatriya/echo](https://github.com/brahmkshatriya/echo)), licensed under GPL-3.0.
 - **Echo Legacy Extension Contracts (`dev.brahmkshatriya.echo:common-android`)** — Copyright © Shivam Brahmkshatriya & contributors ([itsmechinmoy/echo-nightly](https://github.com/itsmechinmoy/echo-nightly)), licensed under UPL (GPL-3.0 + public source availability).
+- **NewPipeExtractor (`com.github.TeamNewPipe:NewPipeExtractor`)** — Copyright © TeamNewPipe ([TeamNewPipe/NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor)), licensed under GPL-3.0-or-later (used for YouTube / YouTube Music extraction, signature/n-param deciphering, chapters, captions, and comments).
+- **Mozilla Rhino (`org.mozilla:rhino`)** — MPL-2.0 (JavaScript engine used by NewPipeExtractor).
 - **QuickJS-KT (`io.github.dokar3:quickjs-kt-android`)** — Copyright © dokar3 ([dokar3/quickjs-kt](https://github.com/dokar3/quickjs-kt)), MIT / Apache-2.0.
 - **AndroidX Media3 (ExoPlayer & MediaSession), Jetpack Compose, Material 3 Expressive, Palette, WebKit, Security Crypto** — Google / AOSP, Apache-2.0.
 - **OkHttp, Ktor, Kotlinx Coroutines/Serialization/Datetime, Coil 3, Jsoup** — Square, JetBrains, Coil, Jonathan Hedley, Apache-2.0 / MIT.

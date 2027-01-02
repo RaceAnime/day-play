@@ -44,12 +44,14 @@ import okhttp3.RequestBody.Companion.toRequestBody
  */
 class YouTubeMusicProvider(
     private val httpClient: OkHttpClient,
+    private val googleAuth: com.raceanime.dayplay.auth.GoogleAuthManager? = null,
+    private val newPipeBridge: com.raceanime.dayplay.providers.video.NewPipeBridge? = null,
 ) : HomeProvider, SearchProvider, TrackProvider, AlbumProvider, ArtistProvider, PlaylistProvider, RadioProvider {
 
     override val id = "ytmusic"
     override val name = "YouTube Music"
     override val category = SourceCategory.BUILT_IN
-    override val description = "Browse, search, and stream audio via InnerTube"
+    override val description = "Browse, search, and stream audio via NewPipeExtractor + InnerTube"
     override val capabilities = setOf(
         ProviderCapability.HOME,
         ProviderCapability.SEARCH,
@@ -99,11 +101,17 @@ class YouTubeMusicProvider(
     }
 
     override suspend fun resolveStream(track: Track): StreamInfo = withContext(Dispatchers.IO) {
+        // 1. Primary: Battle-tested NewPipeExtractor v0.27.3 (+ Piped fallback) with JS signature/n-param deciphering
+        newPipeBridge?.resolveAudioStream(track.id)?.getOrNull()?.let { return@withContext it }
+
+        // 2. Secondary fallback: direct InnerTube player clients with full headers
         val clients = listOf(
+            Triple("ANDROID_VR", "1.61.48", "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"),
             Triple("ANDROID_MUSIC", "7.21.50", "com.google.android.apps.youtube.music/7.21.50 (Linux; U; Android 14)"),
-            Triple("ANDROID", "20.10.35", "com.google.android.youtube/20.10.35 (Linux; U; Android 14)"),
-            Triple("IOS", "20.10.4", "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_0 like Mac OS X)"),
+            Triple("ANDROID", "20.10.35", "com.google.android.youtube/20.10.35 (Linux; U; Android 14) gzip"),
+            Triple("IOS", "20.10.4", "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_0 like Mac OS X;)"),
         )
+        var lastError: String? = null
         for ((clientName, version, ua) in clients) {
             val payload = buildJsonObject {
                 putJsonObject("context") {
@@ -111,7 +119,7 @@ class YouTubeMusicProvider(
                         put("clientName", clientName)
                         put("clientVersion", version)
                         put("hl", "en")
-                        put("gl", "US")
+                        put("gl", "IN")
                     }
                 }
                 put("videoId", track.id)
@@ -120,18 +128,32 @@ class YouTubeMusicProvider(
             }
             val resp = post("https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false", payload, userAgent = ua)
                 ?: continue
-            val streamingData = resp["streamingData"]?.jsonObject ?: continue
+            val ps = resp["playabilityStatus"] as? JsonObject
+            val status = ps?.get("status")?.jsonPrimitive?.contentOrNull
+            if (!status.isNullOrBlank() && status != "OK") {
+                val reason = ps?.get("reason")?.jsonPrimitive?.contentOrNull.orEmpty()
+                lastError = "[$clientName] $status: $reason"
+            }
+            val streamingData = resp["streamingData"] as? JsonObject ?: continue
             val adaptive = (streamingData["adaptiveFormats"] as? JsonArray).orEmpty()
                 .mapNotNull { it as? JsonObject }
                 .filter { it.str("mimeType")?.startsWith("audio/") == true && it.str("url") != null }
-                .sortedByDescending { it.int("bitrate") ?: 0 }
+                .sortedWith(
+                    compareByDescending<JsonObject> { it.str("mimeType")?.startsWith("audio/mp4") == true }
+                        .thenByDescending { it.int("bitrate") ?: 0 },
+                )
             val best = adaptive.firstOrNull() ?: continue
             val url = best.str("url") ?: continue
             val mime = best.str("mimeType")?.substringBefore(';').orEmpty()
             val bitrateKbps = (best.int("bitrate") ?: 0) / 1000
             return@withContext StreamInfo(
                 url = url,
-                headers = mapOf("User-Agent" to ua),
+                headers = mapOf(
+                    "User-Agent" to ua,
+                    "Origin" to "https://www.youtube.com",
+                    "Referer" to "https://www.youtube.com/",
+                    "Accept" to "*/*",
+                ),
                 mimeType = mime.ifBlank { "audio/mp4" },
                 bitrateKbps = bitrateKbps.takeIf { it > 0 },
                 codec = best.str("mimeType")?.substringAfter("codecs=\"", "")?.substringBefore('"'),
@@ -139,7 +161,7 @@ class YouTubeMusicProvider(
                 sourceProviderId = id,
             )
         }
-        error("Could not resolve playable YouTube Music audio stream for ${track.id}. Try an Echo extension or alternate source.")
+        error("Could not resolve playable YouTube Music stream for ${track.id}${lastError?.let { " ($it)" }.orEmpty()}.")
     }
 
     override suspend fun loadAlbum(albumId: String): Album = withContext(Dispatchers.IO) {
@@ -297,14 +319,14 @@ class YouTubeMusicProvider(
     }
 
     private fun post(url: String, body: JsonObject, userAgent: String = "Mozilla/5.0 (Linux; Android 14) Chrome/126.0"): JsonObject? {
-        val req = Request.Builder()
+        val builder = Request.Builder()
             .url(url)
             .header("User-Agent", userAgent)
             .header("Origin", "https://music.youtube.com")
             .post(body.toString().toRequestBody(jsonType))
-            .build()
+        googleAuth?.authHeaders("https://music.youtube.com")?.forEach { (k, v) -> builder.header(k, v) }
         return runCatching {
-            httpClient.newCall(req).execute().use { resp ->
+            httpClient.newCall(builder.build()).execute().use { resp ->
                 if (!resp.isSuccessful) null else json.parseToJsonElement(resp.body.string()).jsonObject
             }
         }.getOrNull()
@@ -316,7 +338,7 @@ class YouTubeMusicProvider(
                 put("clientName", clientName)
                 put("clientVersion", version)
                 put("hl", "en")
-                put("gl", "US")
+                put("gl", "IN")
             }
         }
     }

@@ -56,6 +56,14 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 
+# Keep NewPipeExtractor & Rhino JS engine for YouTube signature/n-param deciphering
+-keep class org.schabi.newpipe.** { *; }
+-keep class org.mozilla.** { *; }
+-keep class com.grack.nanojson.** { *; }
+-dontwarn org.mozilla.**
+-dontwarn org.schabi.newpipe.**
+-dontwarn com.grack.nanojson.**
+
 # Keep OkHttp / Ktor / Media3 / Protobuf runtime reflection paths
 -keep class com.google.protobuf.** { *; }
 -dontwarn java.lang.management.**

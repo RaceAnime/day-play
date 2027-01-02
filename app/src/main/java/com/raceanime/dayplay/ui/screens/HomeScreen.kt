@@ -1,25 +1,35 @@
 package com.raceanime.dayplay.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -34,8 +44,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil3.compose.AsyncImage
 import com.raceanime.dayplay.DayPlayApp
 import com.raceanime.dayplay.core.model.AppMode
 import com.raceanime.dayplay.core.model.FeedItem
@@ -43,6 +57,9 @@ import com.raceanime.dayplay.core.model.ProviderCapability
 import com.raceanime.dayplay.core.model.Shelf
 import com.raceanime.dayplay.core.provider.HomeProvider
 import com.raceanime.dayplay.core.provider.SearchProvider
+import com.raceanime.dayplay.ui.components.AccountAvatarButton
+import com.raceanime.dayplay.ui.components.GlassCard
+import com.raceanime.dayplay.ui.components.GoogleAccountDialog
 import com.raceanime.dayplay.ui.components.ModeTogglePill
 import com.raceanime.dayplay.ui.components.ShelfSection
 import com.raceanime.dayplay.ui.components.SourceSwitcherBar
@@ -60,7 +77,7 @@ fun HomeScreen(
 ) {
     val scope = rememberCoroutineScope()
     val allProviders by app.registry.providers.collectAsState()
-    // Include ALL enabled playable media providers (built-ins + installed extensions + servers), excluding utility-only plugins
+    val account by app.googleAuth.state.collectAsState()
     val playableProviders = remember(allProviders) {
         allProviders.filter { p ->
             (p is HomeProvider && ProviderCapability.HOME in p.capabilities) ||
@@ -71,6 +88,7 @@ fun HomeScreen(
     var shelves by remember { mutableStateOf<List<Shelf>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var showAccountDialog by remember { mutableStateOf(false) }
 
     val selectedProvider = playableProviders.firstOrNull { it.id == selectedProviderId } ?: playableProviders.firstOrNull()
 
@@ -87,40 +105,71 @@ fun HomeScreen(
         error = null
         runCatching { provider.loadHome(cursor = if (forceRefresh) "refresh" else null) }
             .onSuccess { shelves = it.items }
-            .onFailure { error = it.message ?: "Failed to load home feed" }
+            .onFailure { error = it.message ?: it::class.java.simpleName }
         loading = false
     }
 
-    LaunchedEffect(selectedProviderId, playableProviders.size) {
+    LaunchedEffect(selectedProviderId, playableProviders.size, account.isSignedIn) {
         loadSelected(false)
     }
 
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     LazyColumn(
         modifier = Modifier.fillMaxSize().statusBarsPadding(),
-        contentPadding = PaddingValues(bottom = 170.dp),
+        contentPadding = PaddingValues(bottom = 200.dp + navBottom),
     ) {
         item {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(
-                    "Day Play",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    fontWeight = FontWeight.Bold,
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    ModeTogglePill(mode = mode, onModeChange = onModeChange)
-                    IconButton(onClick = { scope.launch { loadSelected(true) } }, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = MaterialTheme.colorScheme.onBackground)
-                    }
-                    IconButton(onClick = onOpenSettings, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = MaterialTheme.colorScheme.onBackground)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "Day Play",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    if (account.isSignedIn && account.name.isNotBlank()) {
+                        Text(
+                            account.name,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    IconButton(onClick = { scope.launch { loadSelected(true) } }, modifier = Modifier.size(44.dp)) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = MaterialTheme.colorScheme.onBackground)
+                    }
+                    IconButton(onClick = onOpenSettings, modifier = Modifier.size(44.dp)) {
+                        Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = MaterialTheme.colorScheme.onBackground)
+                    }
+                    AccountAvatarButton(app = app, onClick = { showAccountDialog = true })
+                }
             }
+        }
+
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                ModeTogglePill(mode = mode, onModeChange = onModeChange)
+                if (selectedProvider != null) {
+                    Text(
+                        selectedProvider.name,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
         }
 
         item {
@@ -166,16 +215,90 @@ fun HomeScreen(
                 Column(modifier = Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("No items yet", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onBackground)
                     Text(
-                        "Try switching sources above, scanning Local Audio, or installing verified extensions.",
+                        "Try switching sources above, signing in with Google, scanning Local Audio, or enabling verified extensions.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
         } else {
+            val heroItem = shelves.firstOrNull()?.items?.firstOrNull()
+            if (heroItem != null) {
+                item(key = "hero_pick") {
+                    GlassCard(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                            .clickable { onItemClick(heroItem) },
+                        shape = RoundedCornerShape(24.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(72.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                            ) {
+                                if (!heroItem.artworkUrl.isNullOrBlank()) {
+                                    AsyncImage(
+                                        model = heroItem.artworkUrl,
+                                        contentDescription = heroItem.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(14.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "QUICK PICK",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    heroItem.title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (heroItem.subtitle.isNotBlank()) {
+                                    Text(
+                                        heroItem.subtitle,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            FilledIconButton(
+                                onClick = { onItemClick(heroItem) },
+                                shape = CircleShape,
+                                modifier = Modifier.size(48.dp),
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = "Play")
+                            }
+                        }
+                    }
+                }
+            }
             items(shelves, key = { it.id }) { shelf ->
                 ShelfSection(shelf = shelf, onItemClick = onItemClick)
             }
         }
+    }
+
+    if (showAccountDialog) {
+        GoogleAccountDialog(
+            app = app,
+            onDismiss = { showAccountDialog = false },
+            onSignedInChanged = { scope.launch { loadSelected(true) } },
+        )
     }
 }

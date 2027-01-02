@@ -23,6 +23,8 @@ webkit = "1.18.0"
 documentfile = "1.1.0"
 securityCrypto = "1.1.0"
 jsoup = "1.24.1"
+newpipeExtractor = "v0.27.3"
+protobufJava = "4.37.1"
 junit = "4.13.2"
 
 [libraries]
@@ -84,6 +86,10 @@ nanowasm-lib = { group = "dev.brahmkshatriya.nanowasm", name = "lib", version.re
 
 # Echo Legacy (.eapk) extension SDK contracts (UPL/GPL-3.0, package dev.brahmkshatriya.echo.common.*)
 echo-common = { group = "dev.brahmkshatriya.echo", name = "common-android", version.ref = "echoCommon" }
+
+# NewPipeExtractor (GPL-3.0) for battle-tested YouTube / YT Music extraction (decipher, n-param, captions, chapters, comments)
+newpipe-extractor = { group = "com.github.TeamNewPipe", name = "NewPipeExtractor", version.ref = "newpipeExtractor" }
+protobuf-java = { group = "com.google.protobuf", name = "protobuf-java", version.ref = "protobufJava" }
 
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 

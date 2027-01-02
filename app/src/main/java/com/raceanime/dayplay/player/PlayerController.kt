@@ -3,12 +3,16 @@ package com.raceanime.dayplay.player
 import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
+import android.util.Log
+import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -61,6 +65,7 @@ data class PlayerUiState(
  * sleep timer, repeat/shuffle, stream augmentation (.arch), multi-source lyrics,
  * SponsorBlock skipping, Last.fm scrobbling, and extension Tracker hooks.
  */
+@OptIn(UnstableApi::class)
 class PlayerController(
     private val context: Context,
     private val store: DayPlayStore,
@@ -101,6 +106,9 @@ class PlayerController(
                     durationMs = exoPlayer?.duration?.takeIf { d -> d > 0 } ?: it.durationMs,
                 )
             }
+            if (playbackState == Player.STATE_READY) {
+                _state.update { it.copy(error = null) }
+            }
             if (playbackState == Player.STATE_ENDED) {
                 val cur = _state.value.currentTrack
                 if (cur != null) scope.launch { notifyTrackerDone(cur) }
@@ -113,7 +121,19 @@ class PlayerController(
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            _state.update { it.copy(error = error.message ?: "Playback error", isBuffering = false) }
+            val stream = _state.value.activeStream
+            val cause = error.cause
+            val detail = when (cause) {
+                is HttpDataSource.InvalidResponseCodeException ->
+                    "${error.errorCodeName}: HTTP ${cause.responseCode} ${cause.responseMessage.orEmpty().trim()} (${cause.dataSpec.uri.host})"
+                is HttpDataSource.HttpDataSourceException ->
+                    "${error.errorCodeName}: ${cause.message ?: cause::class.java.simpleName} (${cause.dataSpec.uri.host})"
+                null -> "${error.errorCodeName}: ${error.message ?: "Playback error"}"
+                else -> "${error.errorCodeName}: ${cause::class.java.simpleName}: ${cause.message ?: error.message.orEmpty()}"
+            }
+            val fullMsg = if (stream != null) "$detail [${stream.qualityLabel} • ${stream.mimeType}]" else detail
+            Log.e("DayPlayMusic", fullMsg, error)
+            _state.update { it.copy(error = fullMsg, isBuffering = false) }
         }
     }
 
@@ -172,6 +192,9 @@ class PlayerController(
                 }
 
                 dataSourceFactory.registerHeaders(stream.url, stream.headers)
+                if (stream.url.contains("googlevideo.com") || stream.url.contains("youtube.com")) {
+                    dataSourceFactory.registerHostHeaders("googlevideo.com", stream.headers)
+                }
                 val metadata = MediaMetadata.Builder()
                     .setTitle(track.title)
                     .setArtist(track.artist)

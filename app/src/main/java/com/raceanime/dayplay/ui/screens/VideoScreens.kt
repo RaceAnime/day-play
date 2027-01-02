@@ -108,7 +108,9 @@ import com.raceanime.dayplay.core.model.Track
 import com.raceanime.dayplay.core.model.VideoAdjustments
 import com.raceanime.dayplay.core.model.VideoItem
 import com.raceanime.dayplay.core.model.VideoSubscription
+import com.raceanime.dayplay.ui.components.AccountAvatarButton
 import com.raceanime.dayplay.ui.components.GlassCard
+import com.raceanime.dayplay.ui.components.GoogleAccountDialog
 import com.raceanime.dayplay.ui.components.ModeTogglePill
 import com.raceanime.dayplay.ui.theme.DayPlayColors
 import kotlinx.coroutines.launch
@@ -127,10 +129,12 @@ fun VideoHomeScreen(
 ) {
     val scope = rememberCoroutineScope()
     val settings by app.store.settings.collectAsState()
+    val account by app.googleAuth.state.collectAsState()
     val showShorts = (settings["video.show_shorts"] ?: "false").toBooleanStrictOrNull() ?: false
     var videos by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
+    var showAccountDialog by remember { mutableStateOf(false) }
 
     suspend fun load() {
         loading = true
@@ -144,46 +148,56 @@ fun VideoHomeScreen(
         loading = false
     }
 
-    LaunchedEffect(mode, showShorts) { load() }
+    LaunchedEffect(mode, showShorts, account.isSignedIn) { load() }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().statusBarsPadding(),
-        contentPadding = PaddingValues(bottom = 170.dp),
+        contentPadding = PaddingValues(bottom = 200.dp),
     ) {
         item {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(
-                    "Day Play",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    fontWeight = FontWeight.Bold,
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    ModeTogglePill(mode = mode, onModeChange = onModeChange)
-                    IconButton(onClick = { scope.launch { load() } }, modifier = Modifier.size(48.dp)) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "Day Play",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    if (account.isSignedIn && account.name.isNotBlank()) {
+                        Text(
+                            account.name,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    IconButton(onClick = { scope.launch { load() } }, modifier = Modifier.size(44.dp)) {
                         Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = MaterialTheme.colorScheme.onBackground)
                     }
-                    IconButton(onClick = onOpenSettings, modifier = Modifier.size(48.dp)) {
+                    IconButton(onClick = onOpenSettings, modifier = Modifier.size(44.dp)) {
                         Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = MaterialTheme.colorScheme.onBackground)
                     }
+                    AccountAvatarButton(app = app, onClick = { showAccountDialog = true })
                 }
             }
         }
         item {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Video Feed", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onBackground)
+                ModeTogglePill(mode = mode, onModeChange = onModeChange)
                 FilterChip(
                     selected = showShorts,
                     onClick = { app.store.setSetting("video.show_shorts", (!showShorts).toString()) },
-                    label = { Text(if (showShorts) "Shorts: Shown" else "Shorts: Hidden") },
+                    label = { Text(if (showShorts) "Shorts: On" else "Shorts: Off") },
                 )
             }
         }
@@ -222,6 +236,14 @@ fun VideoHomeScreen(
                 )
             }
         }
+    }
+
+    if (showAccountDialog) {
+        GoogleAccountDialog(
+            app = app,
+            onDismiss = { showAccountDialog = false },
+            onSignedInChanged = { scope.launch { load() } },
+        )
     }
 }
 
@@ -373,23 +395,9 @@ fun VideoSubscriptionsScreen(
     }
 
     if (showSignIn) {
-        AlertDialog(
-            onDismissRequest = { showSignIn = false },
-            title = { Text("Optional Google Sign-In") },
-            text = {
-                AndroidView(
-                    modifier = Modifier.fillMaxWidth().height(380.dp),
-                    factory = { ctx ->
-                        WebView(ctx).apply {
-                            this.settings.javaScriptEnabled = true
-                            CookieManager.getInstance().setAcceptCookie(true)
-                            webViewClient = WebViewClient()
-                            loadUrl("https://accounts.google.com/ServiceLogin?service=youtube&continue=https://www.youtube.com")
-                        }
-                    },
-                )
-            },
-            confirmButton = { TextButton(onClick = { showSignIn = false }) { Text("Done") } },
+        GoogleAccountDialog(
+            app = app,
+            onDismiss = { showSignIn = false },
         )
     }
 }

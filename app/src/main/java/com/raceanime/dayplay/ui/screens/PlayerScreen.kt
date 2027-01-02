@@ -92,8 +92,16 @@ fun PlayerScreen(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 8.dp),
+                .padding(horizontal = 22.dp, vertical = 8.dp),
         ) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .padding(top = 2.dp, bottom = 6.dp)
+                    .size(width = 40.dp, height = 4.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)),
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -102,11 +110,18 @@ fun PlayerScreen(
                 IconButton(onClick = onCollapse, modifier = Modifier.size(48.dp)) {
                     Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Collapse")
                 }
-                Text(
-                    state.activeStream?.qualityLabel?.ifBlank { "Now Playing" } ?: "Now Playing",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = DayPlayColors.Teal,
-                )
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
+                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                ) {
+                    Text(
+                        state.activeStream?.qualityLabel?.ifBlank { "Now Playing" } ?: "Now Playing",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = DayPlayColors.Teal,
+                    )
+                }
                 Row {
                     IconButton(onClick = { showSleepDialog = true }, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Rounded.Timer, contentDescription = "Sleep Timer")
@@ -127,20 +142,20 @@ fun PlayerScreen(
                                 contentDescription = track.title,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
-                                    .fillMaxWidth(0.9f)
+                                    .fillMaxWidth(0.92f)
                                     .aspectRatio(1f)
-                                    .clip(RoundedCornerShape(28.dp)),
+                                    .clip(RoundedCornerShape(30.dp)),
                             )
                         } else {
                             Box(
                                 modifier = Modifier
-                                    .fillMaxWidth(0.9f)
+                                    .fillMaxWidth(0.92f)
                                     .aspectRatio(1f)
-                                    .clip(RoundedCornerShape(28.dp))
-                                    .background(DayPlayColors.SurfaceHigh),
+                                    .clip(RoundedCornerShape(30.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(Icons.Rounded.GraphicEq, contentDescription = null, modifier = Modifier.size(72.dp), tint = DayPlayColors.Accent)
+                                Icon(Icons.Rounded.GraphicEq, contentDescription = null, modifier = Modifier.size(72.dp), tint = MaterialTheme.colorScheme.primary)
                             }
                         }
                     }

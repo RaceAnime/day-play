@@ -431,10 +431,11 @@ fun ShelfSection(
     shelf: Shelf,
     onItemClick: (FeedItem) -> Unit,
 ) {
-    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
         Text(
             text = shelf.title,
             style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onBackground,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
         )
@@ -451,16 +452,17 @@ fun ShelfSection(
                 items(shelf.items, key = { "${it.providerId}_${it.id}" }) { item ->
                     Column(
                         modifier = Modifier
-                            .width(148.dp)
-                            .clip(RoundedCornerShape(16.dp))
+                            .width(160.dp)
+                            .clip(RoundedCornerShape(20.dp))
                             .clickable { onItemClick(item) }
-                            .padding(4.dp),
+                            .padding(2.dp),
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(140.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(DayPlayColors.SurfaceHigh),
+                                .size(156.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .border(0.5.dp, DayPlayColors.GlassBorder, RoundedCornerShape(20.dp)),
                         ) {
                             if (!item.artworkUrl.isNullOrBlank()) {
                                 AsyncImage(
@@ -474,7 +476,7 @@ fun ShelfSection(
                                     Icons.Rounded.MusicNote,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.align(Alignment.Center).size(36.dp),
+                                    modifier = Modifier.align(Alignment.Center).size(40.dp),
                                 )
                             }
                             item.badge?.takeIf { it.isNotBlank() }?.let { b ->
@@ -484,19 +486,18 @@ fun ShelfSection(
                                     color = Color.White,
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
-                                        .padding(6.dp)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(Color.Black.copy(alpha = 0.65f))
-                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                        .padding(8.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.Black.copy(alpha = 0.7f))
+                                        .padding(horizontal = 8.dp, vertical = 3.dp),
                                 )
                             }
                         }
-                        Spacer(Modifier.height(6.dp))
+                        Spacer(Modifier.height(8.dp))
                         Text(
                             item.title,
-                            style = MaterialTheme.typography.bodyLarge,
+                            style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurface,
-                            fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )

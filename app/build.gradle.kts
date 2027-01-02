@@ -29,8 +29,8 @@ android {
         applicationId = "com.raceanime.dayplay"
         minSdk = 26
         targetSdk = 36
-        versionCode = (System.getenv("VERSION_CODE")?.toIntOrNull()) ?: 103
-        versionName = (System.getenv("VERSION_NAME")?.takeIf { it.isNotBlank() }) ?: "1.0.3"
+        versionCode = (System.getenv("VERSION_CODE")?.toIntOrNull()) ?: 110
+        versionName = (System.getenv("VERSION_NAME")?.takeIf { it.isNotBlank() }) ?: "1.1.0"
 
         val gitSha = System.getenv("GIT_SHA") ?: "dev"
         buildConfigField("String", "GIT_SHA", "\"$gitSha\"")
@@ -177,6 +177,13 @@ dependencies {
 
     // Echo Legacy (.eapk DEX contracts — dev.brahmkshatriya.echo.common.*, zero package overlap with echo-host)
     implementation(libs.echo.common)
+
+    // NewPipeExtractor (GPL-3.0) for YouTube / YT Music signature deciphering, n-param decode & metadata
+    // Exclude protobuf-javalite and unify on protobuf-java 4.37.1 (includes GeneratedMessageLite) to coexist cleanly with echo-common.
+    implementation(libs.newpipe.extractor) {
+        exclude(group = "com.google.protobuf", module = "protobuf-javalite")
+    }
+    implementation(libs.protobuf.java)
 
     testImplementation(libs.junit)
 }

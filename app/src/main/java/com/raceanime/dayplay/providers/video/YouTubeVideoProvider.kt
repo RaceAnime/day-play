@@ -40,16 +40,19 @@ import java.security.MessageDigest
  */
 class YouTubeVideoProvider(
     private val httpClient: OkHttpClient,
+    private val googleAuth: com.raceanime.dayplay.auth.GoogleAuthManager? = null,
+    private val newPipeBridge: NewPipeBridge? = null,
 ) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val jsonType = "application/json; charset=utf-8".toMediaType()
     private val webUa = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36"
 
-    private fun googleCookieHeader(): String? = runCatching {
+    private fun googleCookieHeader(): String? = googleAuth?.activeCookieHeader("https://www.youtube.com") ?: runCatching {
         CookieManager.getInstance().getCookie("https://www.youtube.com")
     }.getOrNull()?.takeIf { it.contains("SAPISID=") || it.contains("__Secure-3PAPISID=") }
 
     private fun authHeaders(): Map<String, String> {
+        googleAuth?.authHeaders("https://www.youtube.com")?.takeIf { it.isNotEmpty() }?.let { return it }
         val cookie = googleCookieHeader() ?: return emptyMap()
         val sapisid = cookie.split(';')
             .map { it.trim() }
@@ -67,7 +70,7 @@ class YouTubeVideoProvider(
         )
     }
 
-    val isSignedIn: Boolean get() = googleCookieHeader() != null
+    val isSignedIn: Boolean get() = googleAuth?.isSignedIn ?: (googleCookieHeader() != null)
 
     suspend fun loadHomeFeed(showShorts: Boolean): List<VideoItem> =
         loadHomeFeedResult(showShorts).getOrDefault(emptyList())
@@ -165,6 +168,9 @@ class YouTubeVideoProvider(
         }
 
     suspend fun loadPlaybackInfo(item: VideoItem): VideoPlaybackInfo = withContext(Dispatchers.IO) {
+        // 1. Primary: Battle-tested NewPipeExtractor v0.27.3 (+ Piped fallback) with JS signature/n-param deciphering
+        newPipeBridge?.resolveVideoPlayback(item)?.getOrNull()?.let { return@withContext it }
+
         data class ClientSpec(
             val name: String,
             val version: String,
@@ -479,6 +485,8 @@ class YouTubeVideoProvider(
     }
 
     suspend fun loadComments(videoId: String): List<VideoComment> = withContext(Dispatchers.IO) {
+        val npComments = newPipeBridge?.loadComments(videoId).orEmpty()
+        if (npComments.isNotEmpty()) return@withContext npComments
         runCatching {
             val nextBody = buildJsonObject {
                 putWebContext()

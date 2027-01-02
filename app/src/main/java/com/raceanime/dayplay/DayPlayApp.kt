@@ -1,6 +1,7 @@
 package com.raceanime.dayplay
 
 import android.app.Application
+import com.raceanime.dayplay.auth.GoogleAuthManager
 import com.raceanime.dayplay.core.extras.CanvasClient
 import com.raceanime.dayplay.core.extras.LastFmClient
 import com.raceanime.dayplay.core.extras.LyricsAggregator
@@ -18,6 +19,7 @@ import com.raceanime.dayplay.player.AudioFxEngine
 import com.raceanime.dayplay.player.DayPlayDataSourceFactory
 import com.raceanime.dayplay.player.PlayerController
 import com.raceanime.dayplay.player.VideoPlayerController
+import com.raceanime.dayplay.providers.video.NewPipeBridge
 import com.raceanime.dayplay.providers.video.YouTubeVideoProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -32,6 +34,10 @@ class DayPlayApp : Application() {
     lateinit var httpClient: OkHttpClient
         private set
     lateinit var store: DayPlayStore
+        private set
+    lateinit var googleAuth: GoogleAuthManager
+        private set
+    lateinit var newPipeBridge: NewPipeBridge
         private set
     lateinit var backupManager: BackupManager
         private set
@@ -84,6 +90,8 @@ class DayPlayApp : Application() {
             .build()
 
         store = DayPlayStore(this)
+        googleAuth = GoogleAuthManager(store, httpClient).also { it.restoreSession() }
+        newPipeBridge = NewPipeBridge(httpClient, googleAuth)
         backupManager = BackupManager(this, store)
         audioFxEngine = AudioFxEngine(store)
         dataSourceFactory = DayPlayDataSourceFactory(this, httpClient)
@@ -101,6 +109,8 @@ class DayPlayApp : Application() {
             echoEapkLoader = EchoEapkLoader(this, store),
             archLoader = ArchiveTuneArchLoader(httpClient),
             lyricsAggregator = lyricsAggregator,
+            googleAuth = googleAuth,
+            newPipeBridge = newPipeBridge,
         )
         downloadManager = DownloadManager(
             context = this,
@@ -127,7 +137,7 @@ class DayPlayApp : Application() {
             sponsorBlockClient = sponsorBlockClient,
             lastFmClient = lastFmClient,
         )
-        videoProvider = YouTubeVideoProvider(httpClient)
+        videoProvider = YouTubeVideoProvider(httpClient, googleAuth, newPipeBridge)
         videoPlayerController = VideoPlayerController(
             context = this,
             store = store,
@@ -139,6 +149,7 @@ class DayPlayApp : Application() {
 
         appScope.launch {
             registry.initialize()
+            googleAuth.refreshProfileIfSignedIn()
         }
     }
 }

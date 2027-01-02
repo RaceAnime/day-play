@@ -44,6 +44,7 @@ import com.raceanime.dayplay.core.repo.ServerConfig
 import com.raceanime.dayplay.core.repo.ServerKind
 import com.raceanime.dayplay.data.DayPlayStore
 import com.raceanime.dayplay.ui.components.GlassCard
+import com.raceanime.dayplay.ui.components.GoogleAccountDialog
 import com.raceanime.dayplay.ui.theme.DayPlayColors
 import java.util.UUID
 
@@ -53,11 +54,13 @@ fun SettingsScreen(
     onClose: () -> Unit,
 ) {
     val settings by app.store.settings.collectAsState()
+    val googleAccount by app.googleAuth.state.collectAsState()
     val servers by app.store.servers.collectAsState()
     val scrapers by app.store.scrapers.collectAsState()
     val radioFeeds by app.store.radioFeeds.collectAsState()
     val podcastFeeds by app.store.podcastFeeds.collectAsState()
 
+    var showGoogleDialog by remember { mutableStateOf(false) }
     var showAddServer by remember { mutableStateOf(false) }
     var showAddRadio by remember { mutableStateOf(false) }
     var showAddPodcast by remember { mutableStateOf(false) }
@@ -86,6 +89,35 @@ fun SettingsScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 140.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            item {
+                SectionCard("Google Account (YouTube & Music)") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                if (googleAccount.isSignedIn) googleAccount.name.ifBlank { "Google Account" } else "Not signed in",
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                if (googleAccount.isSignedIn) {
+                                    googleAccount.handle.ifBlank { "Syncing feeds, subscriptions & playlists" }
+                                } else {
+                                    "Sign in to personalize YouTube & YT Music"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Button(onClick = { showGoogleDialog = true }) {
+                            Text(if (googleAccount.isSignedIn) "Manage" else "Sign In")
+                        }
+                    }
+                }
+            }
             item {
                 SectionCard("Appearance") {
                     ToggleRow("OLED Pure Black", b(DayPlayStore.KEY_OLED_BLACK, false)) {
@@ -196,6 +228,13 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    if (showGoogleDialog) {
+        GoogleAccountDialog(
+            app = app,
+            onDismiss = { showGoogleDialog = false },
+        )
     }
 
     if (showAddServer) {

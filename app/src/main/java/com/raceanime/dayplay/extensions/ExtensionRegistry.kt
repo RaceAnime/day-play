@@ -97,6 +97,8 @@ class ExtensionRegistry(
     private val echoEapkLoader: EchoEapkLoader,
     private val archLoader: ArchiveTuneArchLoader,
     private val lyricsAggregator: LyricsAggregator,
+    googleAuth: com.raceanime.dayplay.auth.GoogleAuthManager? = null,
+    newPipeBridge: com.raceanime.dayplay.providers.video.NewPipeBridge? = null,
 ) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val extDir = File(context.filesDir, "extensions").apply { mkdirs() }
@@ -106,7 +108,7 @@ class ExtensionRegistry(
         .build()
 
     val localAudio = LocalAudioProvider(context)
-    val youtubeMusic = YouTubeMusicProvider(httpClient)
+    val youtubeMusic = YouTubeMusicProvider(httpClient, googleAuth, newPipeBridge)
     val jioSaavn = JioSaavnProvider(httpClient)
     val qobuz = QobuzProvider(store, httpClient)
     val radio = M3uRadioProvider({ store.radioFeeds.value }, httpClient)

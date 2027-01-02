@@ -18,30 +18,31 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 object DayPlayColors {
-    val BgAurora = Color(0xFF070B14)
+    // ArchiveTune / Echo Nightly obsidian-violet tonal palette
+    val BgAurora = Color(0xFF09090D)
     val BgOled = Color(0xFF000000)
-    val Surface = Color(0xFF0D1424)
-    val SurfaceHigh = Color(0xFF152038)
-    val GlassFill = Color(0xCC111A2E)
-    val GlassBorder = Color(0x33FFFFFF)
-    val Accent = Color(0xFF38BDF8)
-    val AccentAlt = Color(0xFF818CF8)
-    val Teal = Color(0xFF2DD4BF)
+    val Surface = Color(0xFF111118)
+    val SurfaceHigh = Color(0xFF1A1A24)
+    val GlassFill = Color(0xD9151520)
+    val GlassBorder = Color(0x26FFFFFF)
+    val Accent = Color(0xFFA78BFA)
+    val AccentAlt = Color(0xFF38BDF8)
+    val Teal = Color(0xFF34D399)
     val Danger = Color(0xFFFB7185)
     val Warning = Color(0xFFFBBF24)
-    val TextPrimary = Color(0xFFF1F5F9)
-    val TextSecondary = Color(0xFF94A3B8)
+    val TextPrimary = Color(0xFFF8FAFC)
+    val TextSecondary = Color(0xFFA1A1B5)
 }
 
 private val AuroraDarkScheme = darkColorScheme(
     primary = DayPlayColors.Accent,
-    onPrimary = Color(0xFF04131E),
-    primaryContainer = Color(0xFF0C3552),
-    onPrimaryContainer = DayPlayColors.TextPrimary,
+    onPrimary = Color(0xFF190B36),
+    primaryContainer = Color(0xFF2D1F52),
+    onPrimaryContainer = Color(0xFFEDE9FE),
     secondary = DayPlayColors.AccentAlt,
-    onSecondary = Color(0xFF0F1035),
+    onSecondary = Color(0xFF041D2E),
     tertiary = DayPlayColors.Teal,
-    onTertiary = Color(0xFF04221F),
+    onTertiary = Color(0xFF042219),
     background = DayPlayColors.BgAurora,
     onBackground = DayPlayColors.TextPrimary,
     surface = DayPlayColors.Surface,
@@ -51,26 +52,26 @@ private val AuroraDarkScheme = darkColorScheme(
     error = DayPlayColors.Danger,
     onError = Color(0xFF2D0A10),
     outline = DayPlayColors.GlassBorder,
-    outlineVariant = Color(0x1FFFFFFF),
+    outlineVariant = Color(0x1AFFFFFF),
 )
 
 private val ExpressiveShapes = Shapes(
     extraSmall = RoundedCornerShape(8.dp),
-    small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(18.dp),
-    large = RoundedCornerShape(24.dp),
+    small = RoundedCornerShape(14.dp),
+    medium = RoundedCornerShape(20.dp),
+    large = RoundedCornerShape(26.dp),
     extraLarge = RoundedCornerShape(32.dp),
 )
 
 private val ExpressiveTypography = Typography(
-    displaySmall = TextStyle(fontSize = 30.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp),
-    headlineMedium = TextStyle(fontSize = 24.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.3).sp),
-    titleLarge = TextStyle(fontSize = 20.sp, fontWeight = FontWeight.SemiBold),
-    titleMedium = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
+    displaySmall = TextStyle(fontSize = 32.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.8).sp),
+    headlineMedium = TextStyle(fontSize = 25.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.5).sp),
+    titleLarge = TextStyle(fontSize = 20.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.3).sp),
+    titleMedium = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.1).sp),
     bodyLarge = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Normal),
     bodyMedium = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Normal),
     labelLarge = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
-    labelSmall = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Medium),
+    labelSmall = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.2.sp),
 )
 
 @Composable
@@ -89,13 +90,14 @@ fun DayPlayTheme(
         base.copy(
             background = DayPlayColors.BgOled,
             onBackground = Color(0xFFF8FAFC),
-            surface = Color(0xFF0A0A0D),
+            surface = Color(0xFF0A0A0E),
             onSurface = Color(0xFFF8FAFC),
-            surfaceVariant = Color(0xFF14161D),
-            onSurfaceVariant = Color(0xFFB6C2D4),
+            surfaceVariant = Color(0xFF15151C),
+            onSurfaceVariant = Color(0xFFA8A8BD),
         )
     } else {
         base.copy(
+            background = if (dynamicColor) base.background else DayPlayColors.BgAurora,
             onBackground = base.onBackground.takeIf { it != Color.Black } ?: DayPlayColors.TextPrimary,
             onSurface = base.onSurface.takeIf { it != Color.Black } ?: DayPlayColors.TextPrimary,
             onSurfaceVariant = base.onSurfaceVariant.takeIf { it != Color.Black } ?: DayPlayColors.TextSecondary,
