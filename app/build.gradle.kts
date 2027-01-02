@@ -29,8 +29,8 @@ android {
         applicationId = "com.raceanime.dayplay"
         minSdk = 26
         targetSdk = 36
-        versionCode = (System.getenv("VERSION_CODE")?.toIntOrNull()) ?: 120
-        versionName = (System.getenv("VERSION_NAME")?.takeIf { it.isNotBlank() }) ?: "1.2.0"
+        versionCode = (System.getenv("VERSION_CODE")?.toIntOrNull()) ?: 121
+        versionName = (System.getenv("VERSION_NAME")?.takeIf { it.isNotBlank() }) ?: "1.2.1"
 
         val gitSha = System.getenv("GIT_SHA") ?: "dev"
         buildConfigField("String", "GIT_SHA", "\"$gitSha\"")

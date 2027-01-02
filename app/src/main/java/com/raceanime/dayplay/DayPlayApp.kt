@@ -66,6 +66,10 @@ class DayPlayApp : Application() {
         private set
     lateinit var playerController: PlayerController
         private set
+    lateinit var playbackCoordinator: com.raceanime.dayplay.player.PlaybackCoordinator
+        private set
+    lateinit var feedCache: com.raceanime.dayplay.data.FeedCache
+        private set
     lateinit var videoProvider: YouTubeVideoProvider
         private set
     lateinit var videoPlayerController: VideoPlayerController
@@ -92,6 +96,8 @@ class DayPlayApp : Application() {
             .build()
 
         store = DayPlayStore(this)
+        feedCache = com.raceanime.dayplay.data.FeedCache()
+        playbackCoordinator = com.raceanime.dayplay.player.PlaybackCoordinator()
         googleAuth = GoogleAuthManager(store, httpClient).also { it.restoreSession() }
         newPipeBridge = NewPipeBridge(httpClient, googleAuth)
         backupManager = BackupManager(this, store)
@@ -140,6 +146,7 @@ class DayPlayApp : Application() {
             sponsorBlockClient = sponsorBlockClient,
             lastFmClient = lastFmClient,
             fetchRadioTracks = { seed -> registry.getRadioTracks(seed) },
+            coordinator = playbackCoordinator,
         )
         videoProvider = YouTubeVideoProvider(httpClient, googleAuth, newPipeBridge)
         videoPlayerController = VideoPlayerController(
@@ -149,7 +156,10 @@ class DayPlayApp : Application() {
             videoProvider = videoProvider,
             sponsorBlockClient = sponsorBlockClient,
             musicPlayer = playerController,
+            coordinator = playbackCoordinator,
         )
+        playbackCoordinator.pauseMusic = { playerController.pause() }
+        playbackCoordinator.pauseVideo = { videoPlayerController.pauseOnly() }
 
         appScope.launch {
             registry.initialize()

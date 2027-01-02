@@ -64,21 +64,38 @@ class LyricsAggregator(
     }
 
     private fun fetchLrclib(track: Track): LyricsResult? {
-        val title = enc(track.title)
-        val artist = enc(track.artist)
+        val cleanTitle = cleanQuery(track.title)
+        val cleanArtist = cleanArtist(track.artist)
         val durationSec = (track.durationMs / 1000L).takeIf { it > 0 }
-        val url = buildString {
-            append("https://lrclib.net/api/get?track_name=").append(title)
-            append("&artist_name=").append(artist)
+        val exactUrl = buildString {
+            append("https://lrclib.net/api/get?track_name=").append(enc(cleanTitle))
+            if (cleanArtist.isNotBlank()) append("&artist_name=").append(enc(cleanArtist))
             if (track.album.isNotBlank()) append("&album_name=").append(enc(track.album))
             if (durationSec != null) append("&duration=").append(durationSec)
         }
-        val body = getText(url) ?: run {
-            val searchBody = getText("https://lrclib.net/api/search?q=${enc("${track.title} ${track.artist}")}") ?: return null
-            val arr = runCatching { json.parseToJsonElement(searchBody).jsonArray }.getOrNull() ?: return null
-            arr.firstOrNull()?.jsonObject?.toString() ?: return null
+        val exactObj = getText(exactUrl)?.let { runCatching { json.parseToJsonElement(it) as? JsonObject }.getOrNull() }
+        parseLrclibObject(exactObj, track)?.let { return it }
+
+        val searchQueries = listOf(
+            listOf(cleanTitle, cleanArtist).filter { it.isNotBlank() }.joinToString(" "),
+            cleanTitle,
+        ).filter { it.isNotBlank() }.distinct()
+
+        for (q in searchQueries) {
+            val searchBody = getText("https://lrclib.net/api/search?q=${enc(q)}") ?: continue
+            val arr = runCatching { json.parseToJsonElement(searchBody) as? JsonArray }.getOrNull() ?: continue
+            val candidates = arr.mapNotNull { el ->
+                val obj = el as? JsonObject ?: return@mapNotNull null
+                parseLrclibObject(obj, track)
+            }
+            candidates.firstOrNull { it.synced.isNotEmpty() }?.let { return it }
+            candidates.firstOrNull { it.plain.isNotBlank() }?.let { return it }
         }
-        val obj = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return null
+        return null
+    }
+
+    private fun parseLrclibObject(obj: JsonObject?, track: Track): LyricsResult? {
+        if (obj == null) return null
         val syncedRaw = obj.str("syncedLyrics").orEmpty()
         val plain = obj.str("plainLyrics").orEmpty()
         val lines = parseLrc(syncedRaw)
@@ -91,6 +108,19 @@ class LyricsAggregator(
             hasWordSync = lines.any { it.words.isNotEmpty() },
         )
     }
+
+    private fun cleanQuery(raw: String): String = raw
+        .replace(Regex("""\s*[\(\[](?:official|lyric|lyrics|audio|video|mv|hd|4k|visualizer|remaster|remastered|feat\.?|ft\.?)[^)\]]*[\)\]]""", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("""\s+(?:feat\.?|ft\.?)\s+.*$""", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("""\s+[-|•].*$"""), "")
+        .trim()
+        .ifBlank { raw.trim() }
+
+    private fun cleanArtist(raw: String): String = raw
+        .split(Regex("""[,&•/]|(?:\s+(?:feat\.?|ft\.?|x)\s+)""", RegexOption.IGNORE_CASE))
+        .firstOrNull()
+        ?.trim()
+        .orEmpty()
 
     private fun fetchBetterLyrics(track: Track): LyricsResult? {
         val dur = (track.durationMs / 1000L).coerceAtLeast(0L)
@@ -188,7 +218,8 @@ class LyricsAggregator(
 
     private fun enc(v: String): String = URLEncoder.encode(v, "UTF-8")
 
-    private fun JsonObject.str(key: String): String? = this[key]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+    private fun JsonObject.str(key: String): String? =
+        (this[key] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() && it != "null" }
 
     companion object {
         private val LINE_TIME_REGEX = Regex("\\[(\\d{1,2}):(\\d{2})(?:[.:](\\d{1,3}))?]")

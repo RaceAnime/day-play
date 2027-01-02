@@ -2,6 +2,7 @@ package com.raceanime.dayplay.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,8 +19,12 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.ArrowDownward
@@ -107,9 +112,15 @@ fun PlayerScreen(
     val translateLang = settings[DayPlayStore.KEY_LYRICS_TRANSLATE_LANG]?.takeIf { it.isNotBlank() } ?: "en"
     val isLiked = liked.any { it.id == track.id && it.providerId == track.providerId }
 
-    // Auto-apply romanisation / translation whenever lyrics load and the user has them enabled
-    LaunchedEffect(state.lyrics?.title, state.lyrics?.source, romanizeEnabled, translateEnabled, translateLang) {
-        var cur = state.lyrics ?: return@LaunchedEffect
+    // Reset spinner and auto-apply romanisation / translation whenever lyrics load
+    LaunchedEffect(track.id, state.lyrics?.title, state.lyrics?.source, romanizeEnabled, translateEnabled, translateLang) {
+        val initial = state.lyrics
+        if (initial == null || (initial.synced.isEmpty() && initial.plain.isBlank())) {
+            translating = false
+            lyricsActionError = null
+            return@LaunchedEffect
+        }
+        var cur = initial
         if (romanizeEnabled && !cur.isRomanized && app.lyricsTranslator.hasNonLatinScript(cur)) {
             translating = true
             lyricsActionError = null
@@ -134,6 +145,12 @@ fun PlayerScreen(
         }
     }
 
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .clipToBounds(),
+    ) {
     AmbientBackdrop(artworkUrl = track.artworkUrl, oledBlack = oledBlack) {
         Column(
             modifier = Modifier
@@ -211,6 +228,7 @@ fun PlayerScreen(
                     }
                     1 -> {
                         val lyr = state.lyrics
+                        val hasLyrics = lyr != null && (lyr.synced.isNotEmpty() || lyr.plain.isNotBlank())
                         Column(modifier = Modifier.fillMaxSize()) {
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
@@ -218,11 +236,12 @@ fun PlayerScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 FilterChip(
-                                    selected = romanizeEnabled,
+                                    selected = romanizeEnabled && hasLyrics,
+                                    enabled = hasLyrics,
                                     onClick = {
                                         val next = !romanizeEnabled
                                         app.store.setSetting(DayPlayStore.KEY_LYRICS_ROMANIZE, next.toString())
-                                        if (next && lyr != null && !lyr.isRomanized) {
+                                        if (next && lyr != null && hasLyrics && !lyr.isRomanized) {
                                             scope.launch {
                                                 translating = true
                                                 lyricsActionError = null
@@ -233,14 +252,15 @@ fun PlayerScreen(
                                             }
                                         }
                                     },
-                                    label = { Text("Aa Romanise") },
+                                    label = { Text("Aa Romanise", maxLines = 1, softWrap = false) },
                                 )
                                 FilterChip(
-                                    selected = translateEnabled,
+                                    selected = translateEnabled && hasLyrics,
+                                    enabled = hasLyrics,
                                     onClick = {
                                         val next = !translateEnabled
                                         app.store.setSetting(DayPlayStore.KEY_LYRICS_TRANSLATE, next.toString())
-                                        if (next && lyr != null) {
+                                        if (next && lyr != null && hasLyrics) {
                                             scope.launch {
                                                 translating = true
                                                 lyricsActionError = null
@@ -252,12 +272,12 @@ fun PlayerScreen(
                                         }
                                     },
                                     leadingIcon = { Icon(Icons.Rounded.Translate, null, Modifier.size(16.dp)) },
-                                    label = { Text(translateLang.uppercase()) },
+                                    label = { Text(translateLang.uppercase(), maxLines = 1, softWrap = false) },
                                 )
-                                TextButton(onClick = { showLangDialog = true }) {
+                                TextButton(onClick = { showLangDialog = true }, enabled = hasLyrics) {
                                     Text("Lang", style = MaterialTheme.typography.labelLarge)
                                 }
-                                if (translating) {
+                                if (translating && hasLyrics) {
                                     CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                                 }
                             }
@@ -519,28 +539,57 @@ fun PlayerScreen(
             }
         }
     }
+    }
 
     if (showEqDialog) {
         AlertDialog(
             onDismissRequest = { showEqDialog = false },
-            title = { Text("Equalizer & Speed/Pitch") },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Audio Effects & Playback") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Equalizer Enabled")
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column {
+                            Text("Equalizer Enabled", style = MaterialTheme.typography.titleMedium)
+                            Text("Applies to presets & bass boost", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                         Switch(checked = fx.enabled, onCheckedChange = { app.audioFxEngine.setEnabled(it) })
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("Flat", "Bass Boost", "Vocal", "Bright", "Rock").forEach { preset ->
-                            FilterChip(selected = false, onClick = { app.audioFxEngine.applyPreset(preset) }, label = { Text(preset) })
+                    Column(
+                        modifier = Modifier.alpha(if (fx.enabled) 1f else 0.45f),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            listOf("Flat", "Bass Boost", "Vocal", "Bright", "Rock").forEach { preset ->
+                                FilterChip(
+                                    selected = false,
+                                    enabled = fx.enabled,
+                                    onClick = { app.audioFxEngine.applyPreset(preset) },
+                                    label = { Text(preset, maxLines = 1, softWrap = false) },
+                                )
+                            }
                         }
+                        Text("Bass Boost: ${fx.bassStrength / 10}%")
+                        Slider(
+                            value = fx.bassStrength.toFloat(),
+                            enabled = fx.enabled,
+                            onValueChange = { app.audioFxEngine.setBassBoost(it.toInt()) },
+                            valueRange = 0f..1000f,
+                        )
                     }
+                    HorizontalDivider()
+                    Text("Playback (Always Active)", style = MaterialTheme.typography.titleMedium)
                     Text("Speed: ${"%.2f".format(state.speed)}x")
                     Slider(value = state.speed, onValueChange = { app.playerController.setSpeedAndPitch(it, state.pitch) }, valueRange = 0.5f..2.0f)
                     Text("Pitch: ${"%.2f".format(state.pitch)}x")
                     Slider(value = state.pitch, onValueChange = { app.playerController.setSpeedAndPitch(state.speed, it) }, valueRange = 0.5f..2.0f)
-                    Text("Bass Boost: ${fx.bassStrength / 10}%")
-                    Slider(value = fx.bassStrength.toFloat(), onValueChange = { app.audioFxEngine.setBassBoost(it.toInt()) }, valueRange = 0f..1000f)
                 }
             },
             confirmButton = { TextButton(onClick = { showEqDialog = false }) { Text("Done") } },
@@ -550,6 +599,7 @@ fun PlayerScreen(
     if (showSleepDialog) {
         AlertDialog(
             onDismissRequest = { showSleepDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             title = { Text("Sleep Timer") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -567,6 +617,7 @@ fun PlayerScreen(
     if (showLangDialog) {
         AlertDialog(
             onDismissRequest = { showLangDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             title = { Text("Translate Lyrics To") },
             text = {
                 LazyColumn(modifier = Modifier.height(320.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {

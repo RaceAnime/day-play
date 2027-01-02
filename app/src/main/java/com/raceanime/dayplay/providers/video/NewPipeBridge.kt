@@ -91,13 +91,14 @@ class NewPipeBridge(
             if (audio != null) {
                 val kbps = (audio.averageBitrate.takeIf { it > 0 } ?: (audio.bitrate / 1000)).coerceAtLeast(0)
                 val mime = audio.format?.mimeType?.takeIf { it.isNotBlank() } ?: "audio/mp4"
+                Log.d(TAG, "Resolved audio via NewPipeExtractor for $videoId (${kbps} kbps)")
                 return@runCatching StreamInfo(
                     url = audio.content,
                     headers = streamHeaders(),
                     mimeType = mime,
                     bitrateKbps = kbps.takeIf { it > 0 },
                     codec = audio.codec,
-                    qualityLabel = if (kbps > 0) "${kbps} kbps (NewPipe)" else "Audio (NewPipe)",
+                    qualityLabel = if (kbps > 0) "$kbps kbps" else "Audio",
                     sourceProviderId = "ytmusic",
                 )
             }
@@ -107,17 +108,18 @@ class NewPipeBridge(
                     url = muxed.content,
                     headers = streamHeaders(),
                     mimeType = muxed.format?.mimeType ?: "video/mp4",
-                    qualityLabel = "${muxed.resolution} (Audio)",
+                    qualityLabel = "${muxed.resolution} Audio",
                     sourceProviderId = "ytmusic",
                 )
             }
             val hls = npInfo.hlsUrl
             if (!hls.isNullOrBlank()) {
+                Log.d(TAG, "Resolved HLS audio via NewPipeExtractor for $videoId")
                 return@runCatching StreamInfo(
                     url = hls,
                     headers = streamHeaders(),
                     mimeType = "application/x-mpegURL",
-                    qualityLabel = "HLS (NewPipe)",
+                    qualityLabel = "HLS Audio",
                     sourceProviderId = "ytmusic",
                 )
             }
@@ -139,9 +141,11 @@ class NewPipeBridge(
                 .mapIndexed { idx, v ->
                     val mime = v.format?.mimeType?.takeIf { it.isNotBlank() } ?: "video/mp4"
                     val isAvc = v.codec?.startsWith("avc", ignoreCase = true) == true
+                    val baseRes = v.resolution.ifBlank { "${v.height}p" }
+                    val hasFpsInRes = Regex("""\d+p\d+""").containsMatchIn(baseRes) || baseRes.contains("fps", ignoreCase = true)
                     val label = buildString {
-                        append(v.resolution.ifBlank { "${v.height}p" })
-                        if (v.fps >= 50) append(" ${v.fps}fps")
+                        append(baseRes)
+                        if (v.fps >= 50 && !hasFpsInRes) append(" ${v.fps}fps")
                         if (!isAvc && v.codec?.contains("vp9", true) == true) append(" VP9")
                         if (!isAvc && v.codec?.contains("av01", true) == true) append(" AV1")
                     }
@@ -237,17 +241,19 @@ class NewPipeBridge(
             }.getOrDefault(emptyList())
 
             val related = runCatching {
-                npInfo.relatedItems.filterIsInstance<StreamInfoItem>().take(20).mapNotNull { r ->
+                npInfo.relatedItems.filterIsInstance<StreamInfoItem>().take(25).mapNotNull { r ->
                     val rid = extractVideoId(r.url) ?: return@mapNotNull null
+                    if (rid == item.id) return@mapNotNull null
                     VideoItem(
                         id = rid,
                         title = r.name,
                         channelName = r.uploaderName.orEmpty(),
                         channelId = r.uploaderUrl?.substringAfterLast('/').orEmpty(),
+                        channelAvatarUrl = r.uploaderAvatars.lastOrNull()?.url,
                         thumbnailUrl = r.thumbnails.lastOrNull()?.url ?: "https://i.ytimg.com/vi/$rid/hqdefault.jpg",
                         durationSec = r.duration.coerceAtLeast(0L),
                     )
-                }
+                }.take(20)
             }.getOrDefault(emptyList())
 
             val hls = npInfo.hlsUrl?.takeIf { it.isNotBlank() }
@@ -263,6 +269,7 @@ class NewPipeBridge(
                     durationSec = npInfo.duration.takeIf { it > 0 } ?: item.durationSec,
                     channelName = npInfo.uploaderName.ifBlank { item.channelName },
                     channelId = npInfo.uploaderUrl?.substringAfterLast('/').orEmpty().ifBlank { item.channelId },
+                    channelAvatarUrl = npInfo.uploaderAvatars.lastOrNull()?.url ?: item.channelAvatarUrl,
                 ),
                 videoQualities = qualities,
                 audioTracks = audios,
@@ -279,11 +286,15 @@ class NewPipeBridge(
         }
     }
 
-    suspend fun loadComments(videoId: String): List<VideoComment> = withContext(Dispatchers.IO) {
+    suspend fun loadComments(videoId: String): List<VideoComment> =
+        loadCommentsWithCount(videoId).first
+
+    suspend fun loadCommentsWithCount(videoId: String): Pair<List<VideoComment>, Long?> = withContext(Dispatchers.IO) {
         runCatching {
             ensureInitialized()
             val cInfo = CommentsInfo.getInfo(ServiceList.YouTube, "https://www.youtube.com/watch?v=$videoId")
-            cInfo.relatedItems.filterIsInstance<CommentsInfoItem>().take(40).map { c ->
+            val total = runCatching { cInfo.commentsCount.takeIf { it >= 0 }?.toLong() }.getOrNull()
+            val list = cInfo.relatedItems.filterIsInstance<CommentsInfoItem>().take(40).map { c ->
                 VideoComment(
                     id = c.commentId.ifBlank { "${c.uploaderName}_${c.hashCode()}" },
                     author = c.uploaderName.ifBlank { "User" },
@@ -293,7 +304,8 @@ class NewPipeBridge(
                     publishedLabel = c.textualUploadDate.orEmpty(),
                 )
             }
-        }.getOrDefault(emptyList())
+            list to total
+        }.getOrDefault(emptyList<VideoComment>() to null)
     }
 
     private fun fetchPipedAudio(videoId: String): StreamInfo? {
@@ -308,12 +320,13 @@ class NewPipeBridge(
                 .firstOrNull() ?: continue
             val url = best.str("url") ?: continue
             val kbps = ((best.long("bitrate") ?: 0L) / 1000L).toInt()
+            Log.d(TAG, "Resolved audio via Piped fallback for $videoId (${kbps} kbps)")
             return StreamInfo(
                 url = url,
                 headers = streamHeaders(),
                 mimeType = best.str("mimeType")?.substringBefore(';').orEmpty().ifBlank { "audio/mp4" },
                 bitrateKbps = kbps.takeIf { it > 0 },
-                qualityLabel = if (kbps > 0) "${kbps} kbps (Piped)" else "Audio (Piped)",
+                qualityLabel = if (kbps > 0) "$kbps kbps" else "Audio",
                 sourceProviderId = "ytmusic",
             )
         }

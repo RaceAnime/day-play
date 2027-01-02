@@ -85,7 +85,7 @@ fun HomeScreen(
         }
     }
     var selectedProviderId by remember { mutableStateOf(playableProviders.firstOrNull()?.id ?: "ytmusic") }
-    var shelves by remember { mutableStateOf<List<Shelf>>(emptyList()) }
+    var shelves by remember { mutableStateOf(app.feedCache.getValidMusic(selectedProviderId).orEmpty()) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var showAccountDialog by remember { mutableStateOf(false) }
@@ -101,10 +101,21 @@ fun HomeScreen(
             loading = false
             return
         }
+        if (!forceRefresh) {
+            app.feedCache.getValidMusic(provider.id)?.let { cached ->
+                shelves = cached
+                error = null
+                loading = false
+                return
+            }
+        }
         loading = true
         error = null
         runCatching { provider.loadHome(cursor = if (forceRefresh) "refresh" else null) }
-            .onSuccess { shelves = it.items }
+            .onSuccess {
+                shelves = it.items
+                app.feedCache.putMusic(provider.id, it.items)
+            }
             .onFailure { error = it.message ?: it::class.java.simpleName }
         loading = false
     }
@@ -114,11 +125,15 @@ fun HomeScreen(
     }
 
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().statusBarsPadding(),
-        contentPadding = PaddingValues(bottom = 200.dp + navBottom),
-    ) {
-        item {
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Anchored opaque top header so scrolling never slices "Day Play" or floats pills over art
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.background)
+                .statusBarsPadding()
+                .padding(bottom = 8.dp),
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -129,6 +144,7 @@ fun HomeScreen(
                         "Day Play",
                         style = MaterialTheme.typography.headlineMedium,
                         color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
                     )
                     if (account.isSignedIn && account.name.isNotBlank()) {
                         Text(
@@ -150,36 +166,27 @@ fun HomeScreen(
                     AccountAvatarButton(app = app, onClick = { showAccountDialog = true })
                 }
             }
-        }
-
-        item {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 ModeTogglePill(mode = mode, onModeChange = onModeChange)
-                if (selectedProvider != null) {
-                    Text(
-                        selectedProvider.name,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
             }
             Spacer(Modifier.height(6.dp))
-        }
-
-        item {
             SourceSwitcherBar(
                 providers = playableProviders,
                 selectedId = selectedProvider?.id ?: selectedProviderId,
                 onSelect = { selectedProviderId = it },
             )
-            Spacer(Modifier.height(10.dp))
         }
+
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .weight(1f)
+                .clip(RoundedCornerShape(0.dp)),
+            contentPadding = PaddingValues(top = 6.dp, bottom = 220.dp + navBottom),
+        ) {
 
         if (loading) {
             item {
@@ -302,6 +309,7 @@ fun HomeScreen(
                     },
                 )
             }
+        }
         }
     }
 

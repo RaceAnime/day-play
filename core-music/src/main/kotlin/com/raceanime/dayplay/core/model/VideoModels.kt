@@ -100,6 +100,7 @@ data class VideoPlaybackInfo(
     val relatedVideos: List<VideoItem> = emptyList(),
     val headers: Map<String, String> = emptyMap(),
     val liveChatContinuation: String? = null,
+    val commentCount: Long? = null,
 )
 
 @Serializable

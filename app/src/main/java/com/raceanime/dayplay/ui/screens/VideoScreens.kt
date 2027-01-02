@@ -18,6 +18,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,11 +36,13 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.Comment
@@ -56,7 +59,11 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Subscriptions
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clipToBounds
+import kotlinx.coroutines.delay
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -127,21 +134,33 @@ fun VideoHomeScreen(
     onOpenSettings: () -> Unit,
     onOpenChannel: (String) -> Unit,
     onOpenShorts: (List<VideoItem>, Int) -> Unit,
+    onOpenSubscriptions: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val settings by app.store.settings.collectAsState()
     val account by app.googleAuth.state.collectAsState()
     val showShorts = (settings["video.show_shorts"] ?: "false").toBooleanStrictOrNull() ?: false
-    var videos by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
+    var videos by remember { mutableStateOf(app.feedCache.getValidVideoHome(showShorts).orEmpty()) }
+    var loading by remember { mutableStateOf(videos.isEmpty()) }
     var error by remember { mutableStateOf<String?>(null) }
     var showAccountDialog by remember { mutableStateOf(false) }
 
-    suspend fun load() {
+    suspend fun load(forceRefresh: Boolean = false) {
+        if (!forceRefresh) {
+            app.feedCache.getValidVideoHome(showShorts)?.let { cached ->
+                videos = cached
+                error = null
+                loading = false
+                return
+            }
+        }
         loading = true
         error = null
         app.videoProvider.loadHomeFeedResult(showShorts)
-            .onSuccess { videos = it }
+            .onSuccess {
+                videos = it
+                app.feedCache.putVideoHome(it, showShorts)
+            }
             .onFailure {
                 videos = emptyList()
                 error = it.message ?: "Failed to load YouTube video feed"
@@ -149,16 +168,20 @@ fun VideoHomeScreen(
         loading = false
     }
 
-    LaunchedEffect(mode, showShorts, account.isSignedIn) { load() }
+    LaunchedEffect(mode, showShorts, account.isSignedIn) { load(false) }
 
     val shortVideos = remember(videos) { videos.filter { it.isShort } }
     val regularVideos = remember(videos) { videos.filterNot { it.isShort } }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().statusBarsPadding(),
-        contentPadding = PaddingValues(bottom = 220.dp),
-    ) {
-        item {
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Anchored opaque top header so scrolling never clips or leaves pills floating over thumbnails
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.background)
+                .statusBarsPadding()
+                .padding(bottom = 8.dp),
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -169,6 +192,7 @@ fun VideoHomeScreen(
                         "Day Play",
                         style = MaterialTheme.typography.headlineMedium,
                         color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
                     )
                     if (account.isSignedIn && account.name.isNotBlank()) {
                         Text(
@@ -181,7 +205,10 @@ fun VideoHomeScreen(
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    IconButton(onClick = { scope.launch { load() } }, modifier = Modifier.size(44.dp)) {
+                    IconButton(onClick = onOpenSubscriptions, modifier = Modifier.size(44.dp)) {
+                        Icon(Icons.Rounded.Subscriptions, contentDescription = "Subscriptions", tint = MaterialTheme.colorScheme.onBackground)
+                    }
+                    IconButton(onClick = { scope.launch { load(true) } }, modifier = Modifier.size(44.dp)) {
                         Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = MaterialTheme.colorScheme.onBackground)
                     }
                     IconButton(onClick = onOpenSettings, modifier = Modifier.size(44.dp)) {
@@ -190,10 +217,8 @@ fun VideoHomeScreen(
                     AccountAvatarButton(app = app, onClick = { showAccountDialog = true })
                 }
             }
-        }
-        item {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -201,51 +226,57 @@ fun VideoHomeScreen(
                 FilterChip(
                     selected = showShorts,
                     onClick = { app.store.setSetting("video.show_shorts", (!showShorts).toString()) },
-                    label = { Text(if (showShorts) "Shorts: On" else "Shorts: Off") },
+                    label = { Text(if (showShorts) "Shorts: On" else "Shorts: Off", maxLines = 1, softWrap = false) },
                 )
             }
         }
-        if (loading) {
-            item {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(48.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                    Text("Loading YouTube feed…", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().weight(1f).clipToBounds(),
+            contentPadding = PaddingValues(top = 4.dp, bottom = 220.dp),
+        ) {
+            if (loading) {
+                item {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(48.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                        Text("Loading YouTube feed…", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                    }
                 }
-            }
-        } else if (error != null) {
-            item {
-                Column(modifier = Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Could not load Video Feed", style = MaterialTheme.typography.titleMedium, color = DayPlayColors.Danger)
-                    Text(error.orEmpty(), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-                    Button(onClick = { scope.launch { load() } }) { Text("Retry") }
+            } else if (error != null) {
+                item {
+                    Column(modifier = Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Could not load Video Feed", style = MaterialTheme.typography.titleMedium, color = DayPlayColors.Danger)
+                        Text(error.orEmpty(), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                        Button(onClick = { scope.launch { load(true) } }) { Text("Retry") }
+                    }
                 }
-            }
-        } else if (videos.isEmpty()) {
-            item {
-                Column(modifier = Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("No videos returned.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Button(onClick = { scope.launch { load() } }) { Text("Retry") }
+            } else if (videos.isEmpty()) {
+                item {
+                    Column(modifier = Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("No videos returned.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Button(onClick = { scope.launch { load(true) } }) { Text("Retry") }
+                    }
                 }
-            }
-        } else {
-            if (showShorts && shortVideos.isNotEmpty()) {
-                item(key = "shorts_shelf") {
-                    ShortsShelfSection(
-                        shorts = shortVideos,
-                        onOpenShort = { idx -> onOpenShorts(shortVideos, idx) },
+            } else {
+                if (showShorts && shortVideos.isNotEmpty()) {
+                    item(key = "shorts_shelf") {
+                        ShortsShelfSection(
+                            shorts = shortVideos,
+                            onOpenShort = { idx -> onOpenShorts(shortVideos, idx) },
+                        )
+                    }
+                }
+                items(regularVideos, key = { it.id }) { v ->
+                    VideoCard(
+                        item = v,
+                        onClick = { app.videoPlayerController.openVideo(v) },
+                        onChannelClick = { if (v.channelId.isNotBlank()) onOpenChannel(v.channelId) },
                     )
                 }
-            }
-            items(regularVideos, key = { it.id }) { v ->
-                VideoCard(
-                    item = v,
-                    onClick = { app.videoPlayerController.openVideo(v) },
-                    onChannelClick = { if (v.channelId.isNotBlank()) onOpenChannel(v.channelId) },
-                )
             }
         }
     }
@@ -254,7 +285,7 @@ fun VideoHomeScreen(
         GoogleAccountDialog(
             app = app,
             onDismiss = { showAccountDialog = false },
-            onSignedInChanged = { scope.launch { load() } },
+            onSignedInChanged = { scope.launch { load(true) } },
         )
     }
 }
@@ -338,6 +369,7 @@ fun VideoSubscriptionsScreen(
     app: DayPlayApp,
     onOpenChannel: (String) -> Unit,
     onOpenShorts: (List<VideoItem>, Int) -> Unit,
+    onClose: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -350,8 +382,8 @@ fun VideoSubscriptionsScreen(
             }.getOrDefault(emptyList()),
         )
     }
-    var feed by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
-    var loading by remember { mutableStateOf(false) }
+    var feed by remember { mutableStateOf(app.feedCache.getValidVideoSubs(showShorts).orEmpty()) }
+    var loading by remember { mutableStateOf(feed.isEmpty()) }
     var showSignIn by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
 
@@ -370,8 +402,17 @@ fun VideoSubscriptionsScreen(
 
     var reloadKey by remember { mutableIntStateOf(0) }
     LaunchedEffect(subs.size, showShorts, reloadKey) {
+        if (reloadKey == 0) {
+            app.feedCache.getValidVideoSubs(showShorts)?.let { cached ->
+                feed = cached
+                loading = false
+                return@LaunchedEffect
+            }
+        }
         loading = true
-        feed = app.videoProvider.loadSubscriptionsFeed(subs, showShorts)
+        val fetched = app.videoProvider.loadSubscriptionsFeed(subs, showShorts)
+        feed = fetched
+        app.feedCache.putVideoSubs(fetched, showShorts)
         loading = false
     }
 
@@ -379,12 +420,19 @@ fun VideoSubscriptionsScreen(
     val regularVideos = remember(feed) { feed.filterNot { it.isShort } }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize().statusBarsPadding(),
+        modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).statusBarsPadding(),
         contentPadding = PaddingValues(bottom = 220.dp),
     ) {
         item {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Subscriptions", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (onClose != null) {
+                        IconButton(onClick = onClose, modifier = Modifier.size(40.dp)) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = MaterialTheme.colorScheme.onBackground)
+                        }
+                    }
+                    Text("Subscriptions", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                }
                 Text(
                     if (app.videoProvider.isSignedIn) "Signed in to Google — syncing personal feed" else "Signed-out mode • ${subs.size} local channel(s)",
                     style = MaterialTheme.typography.bodyMedium,
@@ -615,7 +663,19 @@ fun VideoPlayerScreen(
     var showCommentsSheet by remember { mutableStateOf(false) }
     var showAdjustSheet by remember { mutableStateOf(false) }
     var showControls by remember { mutableStateOf(true) }
+    var controlTick by remember { mutableIntStateOf(0) }
     var speedOverlay by remember { mutableStateOf<String?>(null) }
+
+    // Auto-hide controls 3s after playback starts, tap, or seek
+    LaunchedEffect(showControls, state.isPlaying, controlTick, state.isBuffering) {
+        if (showControls && state.isPlaying && !state.isBuffering && !state.isLocked) {
+            delay(3_000L)
+            showControls = false
+        }
+    }
+    LaunchedEffect(state.isPlaying) {
+        if (state.isPlaying) controlTick++
+    }
 
     val activeCue = state.captionCues.firstOrNull { state.positionMs in it.startMs..it.endMs }
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
@@ -624,6 +684,7 @@ fun VideoPlayerScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .clipToBounds()
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
@@ -635,11 +696,15 @@ fun VideoPlayerScreen(
                 .background(Color.Black)
                 .pointerInput(state.isLocked) {
                     detectTapGestures(
-                        onTap = { showControls = !showControls },
+                        onTap = {
+                            showControls = !showControls
+                            if (showControls) controlTick++
+                        },
                         onDoubleTap = { offset ->
                             if (!state.isLocked) {
                                 val delta = if (offset.x < size.width / 2f) -10_000L else 10_000L
                                 app.videoPlayerController.seekTo(state.positionMs + delta)
+                                controlTick++
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             }
                         },
@@ -739,8 +804,19 @@ fun VideoPlayerScreen(
                 )
             }
 
-            if (state.isBuffering) {
-                CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+            if (!video.thumbnailUrl.isNullOrBlank() && !state.firstFrameRendered) {
+                AsyncImage(
+                    model = video.thumbnailUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+
+            if (state.isBuffering && !state.firstFrameRendered) {
+                CircularProgressIndicator(modifier = Modifier.align(Alignment.Center), color = Color.White)
+            } else if (state.isBuffering) {
+                CircularProgressIndicator(modifier = Modifier.align(Alignment.Center), color = Color.White)
             }
 
             if (showControls) {
@@ -752,45 +828,72 @@ fun VideoPlayerScreen(
                         Icon(Icons.Rounded.KeyboardArrowDown, "Minimize", tint = Color.White)
                     }
                     Row {
-                        IconButton(onClick = { app.videoPlayerController.toggleLock() }) {
+                        IconButton(onClick = { app.videoPlayerController.toggleLock(); controlTick++ }) {
                             Icon(if (state.isLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen, "Lock", tint = Color.White)
                         }
                         if (!state.isLocked) {
                             IconButton(onClick = onEnterPip) {
                                 Icon(Icons.Rounded.PictureInPictureAlt, "PiP", tint = Color.White)
                             }
-                            IconButton(onClick = { showCaptionSheet = true }) {
+                            IconButton(onClick = { showCaptionSheet = true; controlTick++ }) {
                                 Icon(Icons.Rounded.ClosedCaption, "CC", tint = if (state.selectedCaption != null) DayPlayColors.Accent else Color.White)
                             }
-                            IconButton(onClick = { showQualitySheet = true }) {
+                            IconButton(onClick = { showQualitySheet = true; controlTick++ }) {
                                 Icon(Icons.Rounded.HighQuality, "Quality", tint = Color.White)
                             }
                         }
                     }
                 }
                 if (!state.isLocked) {
-                    IconButton(
-                        onClick = { app.videoPlayerController.togglePlayPause() },
-                        modifier = Modifier.align(Alignment.Center).size(64.dp),
-                    ) {
-                        Icon(
-                            if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            "Play/Pause",
-                            tint = Color.White,
-                            modifier = Modifier.size(48.dp),
-                        )
+                    // Mutually exclusive: never stack pause icon over loading spinner!
+                    if (!state.isBuffering) {
+                        IconButton(
+                            onClick = {
+                                app.videoPlayerController.togglePlayPause()
+                                controlTick++
+                            },
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .size(64.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.45f)),
+                        ) {
+                            Icon(
+                                if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                "Play/Pause",
+                                tint = Color.White,
+                                modifier = Modifier.size(44.dp),
+                            )
+                        }
                     }
                     Row(
-                        modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter).padding(horizontal = 8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.BottomCenter)
+                            .background(Color.Black.copy(alpha = 0.45f))
+                            .padding(horizontal = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         val dur = state.durationMs.coerceAtLeast(1L)
+                        Text(
+                            formatVideoMs(state.positionMs),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                        )
                         Slider(
                             value = (state.positionMs.toFloat() / dur).coerceIn(0f, 1f),
-                            onValueChange = { app.videoPlayerController.seekTo((it * dur).toLong()) },
-                            modifier = Modifier.weight(1f),
+                            onValueChange = {
+                                app.videoPlayerController.seekTo((it * dur).toLong())
+                                controlTick++
+                            },
+                            modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
                         )
-                        IconButton(onClick = { app.videoPlayerController.toggleFullscreen() }) {
+                        Text(
+                            formatVideoMs(state.durationMs),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.85f),
+                        )
+                        IconButton(onClick = { app.videoPlayerController.toggleFullscreen(); controlTick++ }) {
                             Icon(Icons.Rounded.Fullscreen, "Fullscreen", tint = Color.White)
                         }
                     }
@@ -799,6 +902,12 @@ fun VideoPlayerScreen(
         }
 
         if (!state.isFullscreen) {
+            val qualityBadge = state.activeFormatLabel ?: state.selectedQuality?.label ?: "Auto"
+            val commentBadge = when {
+                state.totalCommentCount != null -> formatCount(state.totalCommentCount!!)
+                state.comments.size >= 20 -> "${state.comments.size}+"
+                else -> state.comments.size.toString()
+            }
             LazyColumn(
                 modifier = Modifier.weight(1f).fillMaxWidth().background(MaterialTheme.colorScheme.background),
                 contentPadding = PaddingValues(16.dp),
@@ -807,7 +916,9 @@ fun VideoPlayerScreen(
                 item {
                     Text(state.displayTitle.ifBlank { video.title }, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     Text(
-                        "${video.channelName} • ${video.viewCountLabel} • ${state.selectedQuality?.label ?: "Auto"}",
+                        listOf(video.channelName, video.viewCountLabel, qualityBadge)
+                            .filter { it.isNotBlank() }
+                            .joinToString(" • "),
                         style = MaterialTheme.typography.bodyMedium,
                         color = DayPlayColors.TextSecondary,
                         modifier = Modifier.clickable { if (video.channelId.isNotBlank()) onOpenChannel(video.channelId) },
@@ -837,7 +948,7 @@ fun VideoPlayerScreen(
                         Button(onClick = { app.videoPlayerController.playAsMusic() }, modifier = Modifier.weight(1f)) {
                             Icon(Icons.Rounded.Headphones, null, Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Play as Music")
+                            Text("Play as Music", maxLines = 1, softWrap = false)
                         }
                         OutlinedButton(onClick = {
                             val t = Track(video.id, "ytmusic", video.title, video.channelName, artworkUrl = video.thumbnailUrl, streamUrl = state.selectedAudio?.url)
@@ -848,13 +959,17 @@ fun VideoPlayerScreen(
                     }
                 }
                 item {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = false, onClick = { showChaptersSheet = true }, label = { Text("Chapters (${state.playbackInfo?.chapters?.size ?: 0})") })
-                        FilterChip(selected = false, onClick = { showCommentsSheet = true }, label = { Text("Comments (${state.comments.size})") }, leadingIcon = { Icon(Icons.Rounded.Comment, null, Modifier.size(16.dp)) })
-                        FilterChip(selected = false, onClick = { showAdjustSheet = true }, label = { Text("Video FX") }, leadingIcon = { Icon(Icons.Rounded.Tune, null, Modifier.size(16.dp)) })
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilterChip(selected = false, onClick = { showChaptersSheet = true }, label = { Text("Chapters (${state.playbackInfo?.chapters?.size ?: 0})", maxLines = 1, softWrap = false) })
+                        FilterChip(selected = false, onClick = { showCommentsSheet = true }, label = { Text("Comments ($commentBadge)", maxLines = 1, softWrap = false) }, leadingIcon = { Icon(Icons.Rounded.Comment, null, Modifier.size(16.dp)) })
+                        FilterChip(selected = false, onClick = { showAdjustSheet = true }, label = { Text("Video FX", maxLines = 1, softWrap = false) }, leadingIcon = { Icon(Icons.Rounded.Tune, null, Modifier.size(16.dp)) })
                     }
                 }
-                items(state.playbackInfo?.relatedVideos.orEmpty(), key = { it.id }) { rel ->
+                val filteredRelated = state.playbackInfo?.relatedVideos.orEmpty().filterNot { it.id == video.id }
+                items(filteredRelated, key = { it.id }) { rel ->
                     VideoCard(item = rel, onClick = { app.videoPlayerController.openVideo(rel) }, onChannelClick = { if (rel.channelId.isNotBlank()) onOpenChannel(rel.channelId) })
                 }
             }
@@ -865,22 +980,26 @@ fun VideoPlayerScreen(
         val info = state.playbackInfo
         AlertDialog(
             onDismissRequest = { showQualitySheet = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             title = { Text("Quality, Audio & Speed") },
             text = {
                 LazyColumn(modifier = Modifier.height(340.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     item { Text("Video Quality (up to 4K60)", style = MaterialTheme.typography.titleMedium) }
                     items(info?.videoQualities.orEmpty()) { q ->
-                        FilterChip(selected = state.selectedQuality?.id == q.id, onClick = { app.videoPlayerController.selectQuality(q); showQualitySheet = false }, label = { Text(q.label) })
+                        FilterChip(selected = state.selectedQuality?.id == q.id, onClick = { app.videoPlayerController.selectQuality(q); showQualitySheet = false }, label = { Text(q.label, maxLines = 1, softWrap = false) })
                     }
                     item { Text("Audio Track (Original / Dubbed)", style = MaterialTheme.typography.titleMedium) }
                     items(info?.audioTracks.orEmpty()) { a ->
-                        FilterChip(selected = state.selectedAudio?.id == a.id, onClick = { app.videoPlayerController.selectAudio(a); showQualitySheet = false }, label = { Text(a.label) })
+                        FilterChip(selected = state.selectedAudio?.id == a.id, onClick = { app.videoPlayerController.selectAudio(a); showQualitySheet = false }, label = { Text(a.label, maxLines = 1, softWrap = false) })
                     }
                     item { Text("Speed", style = MaterialTheme.typography.titleMedium) }
                     item {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
                             listOf(1f, 1.5f, 2f, 3f, 4f).forEach { sp ->
-                                FilterChip(selected = state.speed == sp, onClick = { app.videoPlayerController.setSpeedAndPitch(sp) }, label = { Text("${sp}x") })
+                                FilterChip(selected = state.speed == sp, onClick = { app.videoPlayerController.setSpeedAndPitch(sp) }, label = { Text("${sp}x", maxLines = 1, softWrap = false) })
                             }
                         }
                     }
@@ -893,17 +1012,18 @@ fun VideoPlayerScreen(
     if (showCaptionSheet) {
         AlertDialog(
             onDismissRequest = { showCaptionSheet = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             title = { Text("Captions (CC) & Style") },
             text = {
                 LazyColumn(modifier = Modifier.height(300.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     item {
-                        FilterChip(selected = state.selectedCaption == null, onClick = { app.videoPlayerController.selectCaption(null) }, label = { Text("Off") })
+                        FilterChip(selected = state.selectedCaption == null, onClick = { app.videoPlayerController.selectCaption(null) }, label = { Text("Off", maxLines = 1, softWrap = false) })
                     }
                     items(state.playbackInfo?.captionTracks.orEmpty()) { c ->
                         FilterChip(
                             selected = state.selectedCaption?.id == c.id,
                             onClick = { app.videoPlayerController.selectCaption(c) },
-                            label = { Text(c.label + if (c.isAutoGenerated) " (auto)" else "") },
+                            label = { Text(c.label + if (c.isAutoGenerated) " (auto)" else "", maxLines = 1, softWrap = false) },
                         )
                     }
                     item {
@@ -921,6 +1041,7 @@ fun VideoPlayerScreen(
     if (showChaptersSheet) {
         AlertDialog(
             onDismissRequest = { showChaptersSheet = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             title = { Text("Chapters") },
             text = {
                 val chs = state.playbackInfo?.chapters.orEmpty()
@@ -928,7 +1049,7 @@ fun VideoPlayerScreen(
                 else LazyColumn(modifier = Modifier.height(260.dp)) {
                     items(chs) { ch ->
                         TextButton(onClick = { app.videoPlayerController.seekTo(ch.startMs); showChaptersSheet = false }) {
-                            Text("${ch.startMs / 1000}s — ${ch.title}")
+                            Text("${formatVideoMs(ch.startMs)} — ${ch.title}")
                         }
                     }
                 }
@@ -938,15 +1059,25 @@ fun VideoPlayerScreen(
     }
 
     if (showCommentsSheet) {
+        val commentTitle = when {
+            state.totalCommentCount != null -> "Comments (${formatCount(state.totalCommentCount!!)})"
+            state.comments.size >= 20 -> "Comments (${state.comments.size}+)"
+            else -> "Comments (${state.comments.size})"
+        }
         AlertDialog(
             onDismissRequest = { showCommentsSheet = false },
-            title = { Text("Comments (${state.comments.size})") },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text(commentTitle) },
             text = {
-                LazyColumn(modifier = Modifier.height(340.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(state.comments, key = { it.id }) { c ->
-                        Column {
-                            Text("${c.author} • ${c.publishedLabel}", style = MaterialTheme.typography.labelSmall, color = DayPlayColors.Accent)
-                            Text(c.text, style = MaterialTheme.typography.bodyMedium)
+                if (state.comments.isEmpty()) {
+                    Text("No comments loaded for this video.")
+                } else {
+                    LazyColumn(modifier = Modifier.height(340.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        items(state.comments, key = { it.id }) { c ->
+                            Column {
+                                Text("${c.author} • ${c.publishedLabel}", style = MaterialTheme.typography.labelSmall, color = DayPlayColors.Accent)
+                                Text(c.text, style = MaterialTheme.typography.bodyMedium)
+                            }
                         }
                     }
                 }
@@ -959,6 +1090,7 @@ fun VideoPlayerScreen(
         val adj = state.adjustments
         AlertDialog(
             onDismissRequest = { showAdjustSheet = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             title = { Text("Video Adjustments (GPU)") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -968,14 +1100,17 @@ fun VideoPlayerScreen(
                     Slider(value = adj.contrast, onValueChange = { app.videoPlayerController.updateAdjustments(adj.copy(contrast = it)) }, valueRange = 0.5f..1.8f)
                     Text("Saturation")
                     Slider(value = adj.saturation, onValueChange = { app.videoPlayerController.updateAdjustments(adj.copy(saturation = it)) }, valueRange = 0f..2f)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         listOf(
                             "Natural" to VideoAdjustments(0f, 1f, 1f, "Natural"),
                             "Crisp" to VideoAdjustments(0.03f, 1.15f, 1.12f, "Crisp"),
                             "Cinema" to VideoAdjustments(-0.04f, 1.2f, 0.92f, "Cinema"),
                             "Vivid" to VideoAdjustments(0.02f, 1.1f, 1.4f, "Vivid"),
                         ).forEach { (label, preset) ->
-                            FilterChip(selected = adj.sharpenPreset == label, onClick = { app.videoPlayerController.updateAdjustments(preset) }, label = { Text(label) })
+                            FilterChip(selected = adj.sharpenPreset == label, onClick = { app.videoPlayerController.updateAdjustments(preset) }, label = { Text(label, maxLines = 1, softWrap = false) })
                         }
                     }
                     Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
@@ -991,4 +1126,18 @@ fun VideoPlayerScreen(
             confirmButton = { TextButton(onClick = { showAdjustSheet = false }) { Text("Done") } },
         )
     }
+}
+
+private fun formatVideoMs(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val h = totalSec / 3600L
+    val m = (totalSec % 3600L) / 60L
+    val s = totalSec % 60L
+    return if (h > 0L) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+}
+
+private fun formatCount(n: Long): String = when {
+    n >= 1_000_000L -> "%.1fM".format(n / 1_000_000.0).removeSuffix(".0")
+    n >= 1_000L -> "%.1fK".format(n / 1_000.0).removeSuffix(".0")
+    else -> n.toString()
 }

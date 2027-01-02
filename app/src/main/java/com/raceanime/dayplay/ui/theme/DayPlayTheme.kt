@@ -23,8 +23,10 @@ object DayPlayColors {
     val BgOled = Color(0xFF000000)
     val Surface = Color(0xFF111118)
     val SurfaceHigh = Color(0xFF1A1A24)
-    val GlassFill = Color(0xD9151520)
-    val GlassBorder = Color(0x26FFFFFF)
+    val SurfaceContainer = Color(0xFF14141D)
+    val SurfaceContainerHigh = Color(0xFF1E1E2B)
+    val GlassFill = Color(0xF5151520)
+    val GlassBorder = Color(0x2BFFFFFF)
     val Accent = Color(0xFFA78BFA)
     val AccentAlt = Color(0xFF38BDF8)
     val Teal = Color(0xFF34D399)
@@ -94,6 +96,8 @@ fun DayPlayTheme(
             onSurface = DayPlayColors.TextPrimary,
             surfaceVariant = Color(0xFF15151C),
             onSurfaceVariant = Color(0xFFA8A8BD),
+            surfaceContainer = Color(0xFF0E0E14),
+            surfaceContainerHigh = Color(0xFF17171F),
         )
     } else {
         base.copy(
@@ -103,6 +107,8 @@ fun DayPlayTheme(
             onBackground = DayPlayColors.TextPrimary,
             onSurface = DayPlayColors.TextPrimary,
             onSurfaceVariant = DayPlayColors.TextSecondary,
+            surfaceContainer = DayPlayColors.SurfaceContainer,
+            surfaceContainerHigh = DayPlayColors.SurfaceContainerHigh,
         )
     }
     MaterialTheme(

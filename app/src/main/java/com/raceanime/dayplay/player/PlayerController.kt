@@ -83,6 +83,7 @@ class PlayerController(
     private val sponsorBlockClient: SponsorBlockClient,
     private val lastFmClient: LastFmClient,
     private val fetchRadioTracks: suspend (Track) -> List<Track> = { emptyList() },
+    private val coordinator: PlaybackCoordinator? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var exoPlayer: ExoPlayer? = null
@@ -94,6 +95,7 @@ class PlayerController(
     private var skipSegments: List<SkipSegment> = emptyList()
     private var lastScrobbleTrackId: String? = null
     private var startedAtSec: Long = 0L
+    private var seekCooldownUntilMs: Long = 0L
 
     private val _state = MutableStateFlow(
         PlayerUiState(autoplayRadio = store.getBool(DayPlayStore.KEY_AUTOPLAY_RADIO, true)),
@@ -101,8 +103,13 @@ class PlayerController(
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
 
     private val playerListener = object : Player.Listener {
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            _state.update { it.copy(positionMs = 0L, durationMs = it.currentTrack?.durationMs ?: 0L) }
+        }
+
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _state.update { it.copy(isPlaying = isPlaying) }
+            if (isPlaying) coordinator?.claimPlayback(ActiveSessionKind.MUSIC)
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -170,6 +177,7 @@ class PlayerController(
     }
 
     fun playTrack(track: Track, newQueue: List<Track> = listOf(track), startIndex: Int = newQueue.indexOf(track).coerceAtLeast(0)) {
+        coordinator?.claimPlayback(ActiveSessionKind.MUSIC)
         ensureServiceConnected()
         _state.update {
             it.copy(
@@ -304,7 +312,12 @@ class PlayerController(
 
     fun togglePlayPause() {
         val p = exoPlayer ?: return
-        if (p.isPlaying) p.pause() else p.play()
+        if (p.isPlaying) {
+            p.pause()
+        } else {
+            coordinator?.claimPlayback(ActiveSessionKind.MUSIC)
+            p.play()
+        }
     }
 
     fun pause() {
@@ -312,8 +325,10 @@ class PlayerController(
     }
 
     fun seekTo(positionMs: Long) {
-        exoPlayer?.seekTo(positionMs.coerceAtLeast(0L))
-        _state.update { it.copy(positionMs = positionMs.coerceAtLeast(0L)) }
+        val clamped = positionMs.coerceAtLeast(0L)
+        seekCooldownUntilMs = System.currentTimeMillis() + 650L
+        exoPlayer?.seekTo(clamped)
+        _state.update { it.copy(positionMs = clamped) }
     }
 
     fun skipNext() {
@@ -446,10 +461,17 @@ class PlayerController(
             var tick = 0
             while (true) {
                 val p = exoPlayer
-                if (p != null) {
+                if (p != null && p.playbackState != Player.STATE_BUFFERING && System.currentTimeMillis() >= seekCooldownUntilMs) {
                     val pos = p.currentPosition.coerceAtLeast(0L)
                     val dur = p.duration.takeIf { it > 0 } ?: _state.value.durationMs
-                    _state.update { it.copy(positionMs = pos, durationMs = dur) }
+                    _state.update { cur ->
+                        val safePos = if (cur.isPlaying && pos + 500L < cur.positionMs && cur.positionMs - pos < 5_000L) {
+                            cur.positionMs
+                        } else {
+                            pos
+                        }
+                        cur.copy(positionMs = safePos, durationMs = dur)
+                    }
 
                     // SponsorBlock auto-skip
                     if (p.isPlaying && skipSegments.isNotEmpty()) {

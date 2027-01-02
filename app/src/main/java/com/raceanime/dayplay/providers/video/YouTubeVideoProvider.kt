@@ -192,8 +192,12 @@ class YouTubeVideoProvider(
         }
 
     suspend fun loadPlaybackInfo(item: VideoItem): VideoPlaybackInfo = withContext(Dispatchers.IO) {
+        playbackCache[item.id]?.let { return@withContext it }
         // 1. Primary: Battle-tested NewPipeExtractor v0.27.3 (+ Piped fallback) with JS signature/n-param deciphering
-        newPipeBridge?.resolveVideoPlayback(item)?.getOrNull()?.let { return@withContext it }
+        newPipeBridge?.resolveVideoPlayback(item)?.getOrNull()?.let {
+            playbackCache[item.id] = it
+            return@withContext it
+        }
 
         data class ClientSpec(
             val name: String,
@@ -506,6 +510,21 @@ class YouTubeVideoProvider(
                 if (segs.isBlank()) null else CaptionCue(start, start + dur, segs)
             }
         }.getOrDefault(emptyList())
+    }
+
+    private val playbackCache = java.util.concurrent.ConcurrentHashMap<String, VideoPlaybackInfo>()
+
+    suspend fun preloadPlaybackInfo(item: VideoItem) {
+        if (playbackCache.containsKey(item.id)) return
+        runCatching { loadPlaybackInfo(item) }.getOrNull()?.let { playbackCache[item.id] = it }
+    }
+
+    fun getCachedPlaybackInfo(videoId: String): VideoPlaybackInfo? = playbackCache[videoId]
+
+    suspend fun loadCommentsWithCount(videoId: String): Pair<List<VideoComment>, Long?> = withContext(Dispatchers.IO) {
+        val npResult = newPipeBridge?.loadCommentsWithCount(videoId)
+        if (npResult != null && npResult.first.isNotEmpty()) return@withContext npResult
+        loadComments(videoId) to null
     }
 
     suspend fun loadComments(videoId: String): List<VideoComment> = withContext(Dispatchers.IO) {

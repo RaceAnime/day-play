@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Subscriptions
+import androidx.compose.material.icons.rounded.Whatshot
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -85,13 +86,14 @@ enum class DayPlayTab(val label: String, val icon: ImageVector) {
 fun GlassCard(
     modifier: Modifier = Modifier,
     shape: RoundedCornerShape = RoundedCornerShape(22.dp),
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
     content: @Composable () -> Unit,
 ) {
     val contentColor = MaterialTheme.colorScheme.onSurface
     Box(
         modifier = modifier
             .clip(shape)
-            .background(DayPlayColors.GlassFill)
+            .background(containerColor)
             .border(1.dp, DayPlayColors.GlassBorder, shape),
     ) {
         CompositionLocalProvider(LocalContentColor provides contentColor) {
@@ -150,7 +152,7 @@ fun ModeTogglePill(
     Row(
         modifier = modifier
             .clip(CircleShape)
-            .background(DayPlayColors.GlassFill)
+            .background(MaterialTheme.colorScheme.surfaceContainer)
             .border(1.dp, DayPlayColors.GlassBorder, CircleShape)
             .padding(4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -179,7 +181,7 @@ fun ModeTogglePill(
                     tint = fg,
                     modifier = Modifier.size(18.dp),
                 )
-                Text(target.label, color = fg, style = MaterialTheme.typography.labelLarge)
+                Text(target.label, color = fg, style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
             }
         }
     }
@@ -199,7 +201,7 @@ fun SourceSwitcherBar(
             val selected = p.id == selectedId
             Surface(
                 shape = CircleShape,
-                color = if (selected) MaterialTheme.colorScheme.primaryContainer else DayPlayColors.GlassFill,
+                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
                 contentColor = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier
                     .heightIn(min = 40.dp)
@@ -217,6 +219,7 @@ fun SourceSwitcherBar(
                         style = MaterialTheme.typography.labelLarge,
                         color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }
@@ -237,6 +240,7 @@ fun FloatingBottomNav(
             .padding(horizontal = 16.dp, vertical = 8.dp)
             .navigationBarsPadding(),
         shape = CircleShape,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
@@ -245,8 +249,8 @@ fun FloatingBottomNav(
         ) {
             DayPlayTab.entries.forEach { tab ->
                 val isSelected = selected == tab
-                val label = if (mode == AppMode.VIDEO && tab == DayPlayTab.EXPLORE) "Subs" else tab.label
-                val icon = if (mode == AppMode.VIDEO && tab == DayPlayTab.EXPLORE) Icons.Rounded.Subscriptions else tab.icon
+                val label = if (mode == AppMode.VIDEO && tab == DayPlayTab.EXPLORE) "Shorts" else tab.label
+                val icon = if (mode == AppMode.VIDEO && tab == DayPlayTab.EXPLORE) Icons.Rounded.Whatshot else tab.icon
                 val tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                 Column(
                     modifier = Modifier
@@ -301,6 +305,7 @@ fun MiniPlayerBar(
             }
             .clickable { onExpand() },
         shape = RoundedCornerShape(20.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
     ) {
         Column {
             Row(
@@ -545,6 +550,7 @@ fun VideoMiniPlayerBar(
             .padding(horizontal = 16.dp)
             .clickable { onExpand() },
         shape = RoundedCornerShape(20.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
     ) {
         Column {
             Row(

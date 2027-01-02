@@ -55,6 +55,9 @@ data class VideoPlayerState(
     val skipSegments: List<SkipSegment> = emptyList(),
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
+    val firstFrameRendered: Boolean = false,
+    val activeFormatLabel: String? = null,
+    val totalCommentCount: Long? = null,
     val isFullscreen: Boolean = false,
     val isLocked: Boolean = false,
     val loopEnabled: Boolean = false,
@@ -71,8 +74,8 @@ data class VideoPlayerState(
 /**
  * Dedicated Media3 ExoPlayer controller for Video mode supporting:
  *  - Synced DASH/HLS playback, muxed single-file MP4, and MergingMediaSource(true, true)
- *  - Tuned DefaultLoadControl for fast startup and low rebuffering
- *  - Auto-pauses Music player when opening a video to avoid audio-focus conflicts
+ *  - Single-owner coordination via PlaybackCoordinator (zero audio leaks across Music/Video/Shorts)
+ *  - First-frame tracking, synchronous transition resets, and monotonic progress ticker
  *  - Automatic fallback across DASH -> HLS -> muxed progressive -> adaptive qualities
  *  - Detailed PlaybackException diagnostics (errorCodeName, HTTP status, host, MIME type)
  *  - Surviving CC caption overlay cues across quality switches
@@ -88,6 +91,7 @@ class VideoPlayerController(
     private val videoProvider: YouTubeVideoProvider,
     private val sponsorBlockClient: SponsorBlockClient,
     private val musicPlayer: PlayerController,
+    private val coordinator: PlaybackCoordinator? = null,
 ) {
     private companion object {
         const val TAG = "DayPlayVideo"
@@ -98,6 +102,7 @@ class VideoPlayerController(
         private set
     private var progressJob: Job? = null
     private var loadJob: Job? = null
+    private var seekCooldownUntilMs: Long = 0L
     private val attemptedFallbackKeys = mutableSetOf<String>()
 
     private val _state = MutableStateFlow(VideoPlayerState())
@@ -119,8 +124,17 @@ class VideoPlayerController(
             .build()
             .apply {
                 addListener(object : Player.Listener {
+                    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                        _state.update { it.copy(positionMs = 0L, durationMs = it.currentVideo?.durationSec?.times(1000L) ?: 0L, firstFrameRendered = false) }
+                    }
+
+                    override fun onRenderedFirstFrame() {
+                        _state.update { it.copy(firstFrameRendered = true, isBuffering = false) }
+                    }
+
                     override fun onIsPlayingChanged(isPlaying: Boolean) {
                         _state.update { it.copy(isPlaying = isPlaying) }
+                        if (isPlaying) coordinator?.claimPlayback(ActiveSessionKind.VIDEO)
                     }
 
                     override fun onPlaybackStateChanged(playbackState: Int) {
@@ -137,9 +151,20 @@ class VideoPlayerController(
                             val s = _state.value
                             if (s.loopEnabled) {
                                 seekTo(0L); play()
-                            } else if (s.autoplayNext && !s.playbackInfo?.relatedVideos.isNullOrEmpty()) {
-                                openVideo(s.playbackInfo!!.relatedVideos.first())
+                            } else if (s.autoplayNext) {
+                                val nextRel = s.playbackInfo?.relatedVideos
+                                    ?.firstOrNull { it.id != s.currentVideo?.id }
+                                if (nextRel != null) openVideo(nextRel)
                             }
+                        }
+                    }
+
+                    override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                        if (videoSize.height > 0) {
+                            val fmt = videoFormat
+                            val fps = fmt?.frameRate?.takeIf { it > 1f }?.toInt()
+                            val label = formatQualityOnce(videoSize.height, fps)
+                            _state.update { it.copy(activeFormatLabel = label) }
                         }
                     }
 
@@ -156,6 +181,11 @@ class VideoPlayerController(
         exoPlayer = p
         startProgressTicker()
         return p
+    }
+
+    private fun formatQualityOnce(height: Int, fps: Int?): String {
+        val base = "${height}p"
+        return if (fps != null && fps >= 50) "${base}${fps}" else base
     }
 
     private fun describePlaybackError(error: PlaybackException): String {
@@ -235,7 +265,7 @@ class VideoPlayerController(
     }
 
     fun openVideo(item: VideoItem) {
-        // Pause background Music playback so it never fights for audio focus with the video.
+        coordinator?.claimPlayback(ActiveSessionKind.VIDEO)
         musicPlayer.pause()
         attemptedFallbackKeys.clear()
         _state.update {
@@ -245,17 +275,25 @@ class VideoPlayerController(
                 isPlayerOpen = true,
                 isMinimized = false,
                 isBuffering = true,
+                firstFrameRendered = false,
+                activeFormatLabel = null,
+                totalCommentCount = null,
                 error = null,
                 captionCues = emptyList(),
                 comments = emptyList(),
                 skipSegments = emptyList(),
                 positionMs = 0L,
+                durationMs = item.durationSec * 1000L,
             )
         }
         loadJob?.cancel()
         loadJob = scope.launch {
             try {
-                val info = videoProvider.loadPlaybackInfo(item)
+                val rawInfo = videoProvider.loadPlaybackInfo(item)
+                val info = rawInfo.copy(
+                    relatedVideos = rawInfo.relatedVideos.filterNot { it.id == item.id },
+                )
+                _state.update { it.copy(totalCommentCount = info.commentCount) }
                 val preferredMuxed = info.videoQualities.firstOrNull { it.id.startsWith("muxed_") && it.height >= 720 }
                     ?: info.videoQualities.firstOrNull { it.id.startsWith("muxed_") }
                 val preferredAdaptive = info.videoQualities.firstOrNull { !it.id.startsWith("muxed_") && it.height <= 720 }
@@ -333,11 +371,17 @@ class VideoPlayerController(
                         }
                     }
                 }
-                // Comments
+                // Comments (+ server total count)
                 launch {
-                    val comments = runCatching { videoProvider.loadComments(item.id) }.getOrDefault(emptyList())
+                    val (comments, totalCount) = runCatching { videoProvider.loadCommentsWithCount(item.id) }
+                        .getOrDefault(emptyList<VideoComment>() to null)
                     if (_state.value.currentVideo?.id == item.id) {
-                        _state.update { it.copy(comments = comments) }
+                        _state.update {
+                            it.copy(
+                                comments = comments,
+                                totalCommentCount = totalCount ?: it.totalCommentCount,
+                            )
+                        }
                     }
                 }
             } catch (e: Exception) {
@@ -446,12 +490,23 @@ class VideoPlayerController(
 
     fun togglePlayPause() {
         val p = exoPlayer ?: return
-        if (p.isPlaying) p.pause() else p.play()
+        if (p.isPlaying) {
+            p.pause()
+        } else {
+            coordinator?.claimPlayback(ActiveSessionKind.VIDEO)
+            p.play()
+        }
+    }
+
+    fun pauseOnly() {
+        exoPlayer?.pause()
     }
 
     fun seekTo(ms: Long) {
-        exoPlayer?.seekTo(ms.coerceAtLeast(0L))
-        _state.update { it.copy(positionMs = ms.coerceAtLeast(0L)) }
+        val clamped = ms.coerceAtLeast(0L)
+        seekCooldownUntilMs = System.currentTimeMillis() + 650L
+        exoPlayer?.seekTo(clamped)
+        _state.update { it.copy(positionMs = clamped) }
     }
 
     fun setSpeedAndPitch(speed: Float, pitch: Float = _state.value.pitch) {
@@ -481,7 +536,19 @@ class VideoPlayerController(
         loadJob?.cancel()
         exoPlayer?.pause()
         exoPlayer?.clearMediaItems()
-        _state.update { it.copy(isPlayerOpen = false, isMinimized = false, isFullscreen = false, currentVideo = null, isPlaying = false) }
+        coordinator?.releaseIfOwner(ActiveSessionKind.VIDEO)
+        _state.update {
+            it.copy(
+                isPlayerOpen = false,
+                isMinimized = false,
+                isFullscreen = false,
+                currentVideo = null,
+                isPlaying = false,
+                firstFrameRendered = false,
+                positionMs = 0L,
+                durationMs = 0L,
+            )
+        }
     }
 
     /**
@@ -515,13 +582,23 @@ class VideoPlayerController(
             while (true) {
                 val p = exoPlayer
                 val st = _state.value
-                if (p != null && (st.isPlayerOpen || st.isMinimized)) {
+                if (p != null && (st.isPlayerOpen || st.isMinimized) &&
+                    p.playbackState != Player.STATE_BUFFERING &&
+                    System.currentTimeMillis() >= seekCooldownUntilMs
+                ) {
                     val pos = p.currentPosition.coerceAtLeast(0L)
                     val dur = p.duration.takeIf { it > 0 } ?: st.durationMs
-                    _state.update { it.copy(positionMs = pos, durationMs = dur) }
+                    _state.update { cur ->
+                        val safePos = if (cur.isPlaying && pos + 500L < cur.positionMs && cur.positionMs - pos < 5_000L) {
+                            cur.positionMs
+                        } else {
+                            pos
+                        }
+                        cur.copy(positionMs = safePos, durationMs = dur)
+                    }
                     if (p.isPlaying && store.getBool(DayPlayStore.KEY_SPONSORBLOCK, true)) {
                         _state.value.skipSegments.firstOrNull { pos in it.startMs until (it.endMs - 300L) }?.let { seg ->
-                            p.seekTo(seg.endMs)
+                            seekTo(seg.endMs)
                         }
                     }
                 }

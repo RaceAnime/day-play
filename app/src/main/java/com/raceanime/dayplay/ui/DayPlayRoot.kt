@@ -18,6 +18,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.unit.dp
 import com.raceanime.dayplay.DayPlayApp
 import com.raceanime.dayplay.core.model.AppMode
@@ -26,6 +27,7 @@ import com.raceanime.dayplay.core.model.ItemKind
 import com.raceanime.dayplay.core.model.Track
 import com.raceanime.dayplay.core.model.VideoItem
 import com.raceanime.dayplay.data.DayPlayStore
+import com.raceanime.dayplay.player.ActiveSessionKind
 import com.raceanime.dayplay.ui.components.AmbientBackdrop
 import com.raceanime.dayplay.ui.components.DayPlayTab
 import com.raceanime.dayplay.ui.components.FloatingBottomNav
@@ -59,10 +61,12 @@ fun DayPlayRoot(
 
     val playerState by app.playerController.state.collectAsState()
     val videoState by app.videoPlayerController.state.collectAsState()
+    val activeKind by app.playbackCoordinator.activeKind.collectAsState()
 
     var selectedTab by remember { mutableStateOf(DayPlayTab.HOME) }
     var searchProviderId by remember { mutableStateOf<String?>(null) }
     var showSettings by remember { mutableStateOf(false) }
+    var showSubscriptions by remember { mutableStateOf(false) }
     var openChannelId by remember { mutableStateOf<String?>(null) }
     var openCollection by remember { mutableStateOf<FeedItem?>(null) }
     var shortsItems by remember { mutableStateOf<List<VideoItem>?>(null) }
@@ -83,12 +87,12 @@ fun DayPlayRoot(
         }
     }
 
-    // Layered BackHandler so system Back steps gracefully instead of closing the app!
     val hasActiveOverlay = (videoState.isPlayerOpen && videoState.currentVideo != null) ||
         shortsItems != null ||
         (playerState.isPlayerExpanded && playerState.currentTrack != null) ||
         openCollection != null ||
         openChannelId != null ||
+        showSubscriptions ||
         showSettings ||
         selectedTab != DayPlayTab.HOME
 
@@ -100,6 +104,7 @@ fun DayPlayRoot(
             playerState.isPlayerExpanded && playerState.currentTrack != null -> app.playerController.setPlayerExpanded(false)
             openCollection != null -> openCollection = null
             openChannelId != null -> openChannelId = null
+            showSubscriptions -> showSubscriptions = false
             showSettings -> showSettings = false
             selectedTab != DayPlayTab.HOME -> selectedTab = DayPlayTab.HOME
         }
@@ -107,9 +112,15 @@ fun DayPlayRoot(
 
     DayPlayTheme(oledBlack = oledBlack, dynamicColor = dynamicColor) {
         AmbientBackdrop(artworkUrl = playerState.currentTrack?.artworkUrl, oledBlack = oledBlack) {
-            Box(modifier = Modifier.fillMaxSize()) {
+            Box(modifier = Modifier.fillMaxSize().clipToBounds()) {
                 when {
                     showSettings -> SettingsScreen(app = app, onClose = { showSettings = false })
+                    showSubscriptions -> VideoSubscriptionsScreen(
+                        app = app,
+                        onOpenChannel = { openChannelId = it; showSubscriptions = false },
+                        onOpenShorts = onOpenShorts,
+                        onClose = { showSubscriptions = false },
+                    )
                     openCollection != null -> CollectionDetailScreen(
                         app = app,
                         item = openCollection!!,
@@ -150,6 +161,7 @@ fun DayPlayRoot(
                                         onOpenSettings = { showSettings = true },
                                         onOpenChannel = { openChannelId = it },
                                         onOpenShorts = onOpenShorts,
+                                        onOpenSubscriptions = { showSubscriptions = true },
                                     )
                                 }
                             }
@@ -163,10 +175,15 @@ fun DayPlayRoot(
                                         },
                                     )
                                 } else {
-                                    VideoSubscriptionsScreen(
+                                    // Video mode replaces Subs tab with direct Shorts launcher!
+                                    VideoHomeScreen(
                                         app = app,
+                                        mode = mode,
+                                        onModeChange = { app.store.setSetting("app.mode", it.name) },
+                                        onOpenSettings = { showSettings = true },
                                         onOpenChannel = { openChannelId = it },
                                         onOpenShorts = onOpenShorts,
+                                        onOpenSubscriptions = { showSubscriptions = true },
                                     )
                                 }
                             }
@@ -187,18 +204,20 @@ fun DayPlayRoot(
                     }
                 }
 
-                // Bottom floating dock: Video mini-player, Music mini-player, and FloatingBottomNav
+                // Bottom floating dock driven by single source-of-truth PlaybackCoordinator state!
                 if (!showSettings && openChannelId == null && shortsItems == null) {
                     Column(
                         modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
                     ) {
-                        val showVideoMini = videoState.isMinimized &&
+                        val showVideoMini = !videoState.isPlayerOpen &&
+                            !playerState.isPlayerExpanded &&
                             videoState.currentVideo != null &&
-                            !videoState.isPlayerOpen
+                            activeKind == ActiveSessionKind.VIDEO
                         val showMusicMini = !showVideoMini &&
-                            playerState.currentTrack != null &&
                             !videoState.isPlayerOpen &&
-                            (mode == AppMode.MUSIC || playerState.isPlaying)
+                            !playerState.isPlayerExpanded &&
+                            playerState.currentTrack != null &&
+                            (activeKind == ActiveSessionKind.MUSIC || activeKind == ActiveSessionKind.NONE)
                         if (showVideoMini) {
                             VideoMiniPlayerBar(
                                 state = videoState,
@@ -216,21 +235,34 @@ fun DayPlayRoot(
                                 modifier = Modifier.padding(bottom = 4.dp),
                             )
                         }
-                        if (openCollection == null) {
+                        if (openCollection == null && !showSubscriptions) {
                             FloatingBottomNav(
                                 selected = selectedTab,
                                 mode = mode,
-                                onSelect = { selectedTab = it },
+                                onSelect = { tab ->
+                                    if (mode == AppMode.VIDEO && tab == DayPlayTab.EXPLORE) {
+                                        // Direct Shorts player launch!
+                                        val cachedShorts = app.feedCache
+                                            .getValidVideoHome(true)
+                                            ?.filter { it.isShort }
+                                            .orEmpty()
+                                        shortsStartIndex = 0
+                                        shortsItems = cachedShorts
+                                    } else {
+                                        selectedTab = tab
+                                    }
+                                },
                             )
                         }
                     }
                 }
 
-                // Full-screen Music Player overlay
+                // Full-screen Music Player overlay (clipped cleanly during animation)
                 AnimatedVisibility(
                     visible = playerState.isPlayerExpanded && playerState.currentTrack != null,
                     enter = slideInVertically { it },
                     exit = slideOutVertically { it },
+                    modifier = Modifier.fillMaxSize().clipToBounds(),
                 ) {
                     PlayerScreen(
                         app = app,
@@ -239,11 +271,12 @@ fun DayPlayRoot(
                     )
                 }
 
-                // Full-screen Video Player overlay
+                // Full-screen Video Player overlay (clipped cleanly during animation)
                 AnimatedVisibility(
                     visible = videoState.isPlayerOpen && videoState.currentVideo != null,
                     enter = slideInVertically { it },
                     exit = slideOutVertically { it },
+                    modifier = Modifier.fillMaxSize().clipToBounds(),
                 ) {
                     VideoPlayerScreen(
                         app = app,
@@ -257,7 +290,7 @@ fun DayPlayRoot(
 
                 // Full-screen VerticalPager Shorts Player overlay
                 val activeShorts = shortsItems
-                if (activeShorts != null && activeShorts.isNotEmpty()) {
+                if (activeShorts != null) {
                     ShortsPagerScreen(
                         app = app,
                         initialItems = activeShorts,

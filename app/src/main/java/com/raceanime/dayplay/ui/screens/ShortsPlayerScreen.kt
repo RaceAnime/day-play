@@ -25,10 +25,9 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.OpenInFull
-import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
@@ -47,6 +46,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -56,9 +56,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.hls.HlsMediaSource
@@ -71,7 +75,9 @@ import coil3.compose.AsyncImage
 import com.raceanime.dayplay.DayPlayApp
 import com.raceanime.dayplay.core.model.Track
 import com.raceanime.dayplay.core.model.VideoItem
+import com.raceanime.dayplay.player.ActiveSessionKind
 import com.raceanime.dayplay.ui.theme.DayPlayColors
+import kotlinx.coroutines.launch
 
 /**
  * Horizontal 9:16 portrait shelf for YouTube Shorts on Home / Subscriptions.
@@ -166,8 +172,11 @@ fun ShortsShelfSection(
 }
 
 /**
- * Full-screen vertical-swipe Shorts player (VerticalPager) with looping autoplay,
- * mute toggle, play/pause tap, open full player, and Play as Music handoff.
+ * Full-screen vertical-swipe Shorts player (VerticalPager) with:
+ *  - Single-owner coordination via PlaybackCoordinator (zero audio leak!)
+ *  - Strict LifecycleEventObserver cleanup (ON_STOP pauses immediately)
+ *  - Adjacent page stream preloading + thumbnail placeholder until first frame renders
+ *  - Race-free page-keyed metadata & stream loading
  */
 @OptIn(UnstableApi::class)
 @Composable
@@ -180,59 +189,146 @@ fun ShortsPagerScreen(
     onOpenChannel: (String) -> Unit,
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var items by remember { mutableStateOf(initialItems) }
+    var loadingInitial by remember { mutableStateOf(initialItems.isEmpty()) }
     var muted by remember { mutableStateOf(false) }
     var paused by remember { mutableStateOf(false) }
-    var loadingStream by remember { mutableStateOf(true) }
+    var loadingStream by remember { mutableStateOf(false) }
+    var firstFrameRendered by remember { mutableStateOf(false) }
     var streamError by remember { mutableStateOf<String?>(null) }
 
-    val pagerState = rememberPagerState(
-        initialPage = startIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0)),
-        pageCount = { items.size },
-    )
-
-    // Pause background Music/Video while Shorts pager is open.
-    DisposableEffect(Unit) {
-        app.playerController.pause()
-        app.videoPlayerController.closePlayer()
-        onDispose {}
+    // Support direct Shorts tab launch with empty initialItems
+    LaunchedEffect(Unit) {
+        if (items.isEmpty()) {
+            loadingInitial = true
+            items = runCatching { app.videoProvider.fetchShortsFeed("#shorts trending") }.getOrDefault(emptyList())
+            loadingInitial = false
+        }
     }
 
     val shortsPlayer = remember {
+        val lc = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(8_000, 25_000, 1_000, 2_000)
+            .build()
         ExoPlayer.Builder(context)
             .setMediaSourceFactory(DefaultMediaSourceFactory(app.dataSourceFactory))
+            .setLoadControl(lc)
             .build()
-            .apply { repeatMode = Player.REPEAT_MODE_ONE }
+            .apply {
+                repeatMode = Player.REPEAT_MODE_ONE
+                addListener(object : Player.Listener {
+                    override fun onRenderedFirstFrame() {
+                        firstFrameRendered = true
+                        loadingStream = false
+                    }
+
+                    override fun onPlaybackStateChanged(playbackState: Int) {
+                        if (playbackState == Player.STATE_BUFFERING && !firstFrameRendered) {
+                            loadingStream = true
+                        }
+                    }
+                })
+            }
     }
 
-    DisposableEffect(shortsPlayer) {
-        onDispose { shortsPlayer.release() }
+    // Register with PlaybackCoordinator & tie strictly to Activity lifecycle
+    DisposableEffect(shortsPlayer, lifecycleOwner) {
+        app.playbackCoordinator.stopShorts = {
+            shortsPlayer.pause()
+            shortsPlayer.clearMediaItems()
+        }
+        app.playbackCoordinator.claimPlayback(ActiveSessionKind.SHORTS)
+
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP || event == Lifecycle.Event.ON_PAUSE) {
+                shortsPlayer.pause()
+                paused = true
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            app.playbackCoordinator.stopShorts = null
+            app.playbackCoordinator.releaseIfOwner(ActiveSessionKind.SHORTS)
+            shortsPlayer.stop()
+            shortsPlayer.clearMediaItems()
+            shortsPlayer.release()
+        }
     }
 
     LaunchedEffect(muted) {
         shortsPlayer.volume = if (muted) 0f else 1f
     }
 
-    // Load more Shorts when nearing the end
+    if (loadingInitial) {
+        Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+            CircularProgressIndicator(color = Color.White, modifier = Modifier.align(Alignment.Center))
+            IconButton(
+                onClick = onClose,
+                modifier = Modifier.statusBarsPadding().padding(8.dp).size(44.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.4f)),
+            ) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = Color.White)
+            }
+        }
+        return
+    }
+
+    if (items.isEmpty()) {
+        Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+            Column(
+                modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("No Shorts loaded right now.", color = Color.White, style = MaterialTheme.typography.titleMedium)
+                Text("Check your connection or try again.", color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.bodyMedium)
+            }
+            IconButton(
+                onClick = onClose,
+                modifier = Modifier.statusBarsPadding().padding(8.dp).size(44.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.4f)),
+            ) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = Color.White)
+            }
+        }
+        return
+    }
+
+    val pagerState = rememberPagerState(
+        initialPage = startIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0)),
+        pageCount = { items.size },
+    )
+
+    // Preload adjacent Shorts' stream metadata & fetch more when nearing end
     LaunchedEffect(pagerState.currentPage, items.size) {
-        if (pagerState.currentPage >= items.size - 2) {
+        val page = pagerState.currentPage
+        listOfNotNull(items.getOrNull(page + 1), items.getOrNull(page - 1)).forEach { neighbor ->
+            launch { app.videoProvider.preloadPlaybackInfo(neighbor) }
+        }
+        if (page >= items.size - 2) {
             val extra = runCatching { app.videoProvider.fetchShortsFeed("#shorts viral") }.getOrDefault(emptyList())
             val merged = (items + extra).distinctBy { it.id }
             if (merged.size > items.size) items = merged
         }
     }
 
-    // Resolve and start playback for the active page
-    val activeItem = items.getOrNull(pagerState.currentPage)
-    LaunchedEffect(activeItem?.id) {
+    // Resolve and start playback strictly keyed to the active page (cancels stale fetches on rapid swipe!)
+    val activePage = pagerState.currentPage
+    val activeItem = items.getOrNull(activePage)
+    LaunchedEffect(activeItem?.id, activePage) {
         val current = activeItem ?: return@LaunchedEffect
+        val targetPage = activePage
+        app.playbackCoordinator.claimPlayback(ActiveSessionKind.SHORTS)
         loadingStream = true
+        firstFrameRendered = false
         streamError = null
         paused = false
         shortsPlayer.stop()
         shortsPlayer.clearMediaItems()
-        runCatching {
+        val result = runCatching {
             val info = app.videoProvider.loadPlaybackInfo(current)
+            if (pagerState.currentPage != targetPage) return@LaunchedEffect
             app.dataSourceFactory.registerHostHeaders("googlevideo.com", info.headers)
             val progressive = ProgressiveMediaSource.Factory(app.dataSourceFactory)
             val muxed = info.videoQualities.firstOrNull { it.id.startsWith("muxed_") }
@@ -269,15 +365,18 @@ fun ShortsPagerScreen(
             shortsPlayer.prepare()
             shortsPlayer.playWhenReady = true
             shortsPlayer.volume = if (muted) 0f else 1f
-        }.onFailure { e ->
-            streamError = e.message ?: "Failed to play Short"
         }
-        loadingStream = false
+        if (pagerState.currentPage != targetPage) return@LaunchedEffect
+        result.onFailure { e ->
+            streamError = e.message ?: "Failed to play Short"
+            loadingStream = false
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
         VerticalPager(
             state = pagerState,
+            beyondViewportPageCount = 1,
             modifier = Modifier.fillMaxSize(),
         ) { page ->
             val item = items[page]
@@ -288,10 +387,12 @@ fun ShortsPagerScreen(
                     .clickable {
                         if (isCurrent) {
                             paused = !paused
+                            if (!paused) app.playbackCoordinator.claimPlayback(ActiveSessionKind.SHORTS)
                             shortsPlayer.playWhenReady = !paused
                         }
                     },
             ) {
+                // Always keep thumbnail visible until first video frame renders (zero black frames!)
                 if (!item.thumbnailUrl.isNullOrBlank()) {
                     AsyncImage(
                         model = item.thumbnailUrl,
@@ -302,7 +403,9 @@ fun ShortsPagerScreen(
                 }
                 if (isCurrent) {
                     AndroidView(
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .alpha(if (firstFrameRendered) 1f else 0f),
                         factory = { ctx ->
                             PlayerView(ctx).apply {
                                 useController = false
@@ -330,7 +433,8 @@ fun ShortsPagerScreen(
                         ),
                 )
 
-                if (isCurrent && loadingStream) {
+                // Mutually exclusive center overlay
+                if (isCurrent && loadingStream && !firstFrameRendered && streamError == null) {
                     CircularProgressIndicator(
                         color = Color.White,
                         modifier = Modifier.align(Alignment.Center),
@@ -344,19 +448,19 @@ fun ShortsPagerScreen(
                             .align(Alignment.Center)
                             .padding(horizontal = 32.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(Color.Black.copy(alpha = 0.72f))
+                            .background(Color.Black.copy(alpha = 0.78f))
                             .padding(12.dp),
                     )
                 } else if (isCurrent && paused) {
                     Icon(
                         Icons.Rounded.PlayArrow,
                         contentDescription = "Paused",
-                        tint = Color.White.copy(alpha = 0.85f),
+                        tint = Color.White.copy(alpha = 0.90f),
                         modifier = Modifier
                             .align(Alignment.Center)
                             .size(72.dp)
                             .clip(CircleShape)
-                            .background(Color.Black.copy(alpha = 0.4f))
+                            .background(Color.Black.copy(alpha = 0.45f))
                             .padding(12.dp),
                     )
                 }
@@ -372,13 +476,13 @@ fun ShortsPagerScreen(
                 ) {
                     IconButton(
                         onClick = { muted = !muted },
-                        modifier = Modifier.size(48.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.45f)),
+                        modifier = Modifier.size(48.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.50f)),
                     ) {
                         Icon(if (muted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp, "Mute", tint = Color.White)
                     }
                     IconButton(
                         onClick = { onOpenFullPlayer(item) },
-                        modifier = Modifier.size(48.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.45f)),
+                        modifier = Modifier.size(48.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.50f)),
                     ) {
                         Icon(Icons.Rounded.OpenInFull, "Full player", tint = Color.White)
                     }
@@ -397,13 +501,13 @@ fun ShortsPagerScreen(
                             )
                             app.playerController.setPlayerExpanded(true)
                         },
-                        modifier = Modifier.size(48.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.45f)),
+                        modifier = Modifier.size(48.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.50f)),
                     ) {
                         Icon(Icons.Rounded.Headphones, "Play as Music", tint = Color.White)
                     }
                 }
 
-                // Bottom-left metadata overlay
+                // Bottom-left metadata overlay (strictly keyed to each page item — never races!)
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
@@ -449,7 +553,7 @@ fun ShortsPagerScreen(
                     if (item.viewCountLabel.isNotBlank()) {
                         Text(
                             item.viewCountLabel,
-                            color = Color.White.copy(alpha = 0.75f),
+                            color = Color.White.copy(alpha = 0.78f),
                             style = MaterialTheme.typography.labelSmall,
                         )
                     }
@@ -467,9 +571,9 @@ fun ShortsPagerScreen(
         ) {
             IconButton(
                 onClick = onClose,
-                modifier = Modifier.size(44.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.4f)),
+                modifier = Modifier.size(44.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.45f)),
             ) {
-                Icon(Icons.Rounded.ArrowBack, "Back", tint = Color.White)
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back", tint = Color.White)
             }
             Spacer(Modifier.width(10.dp))
             Text("Shorts", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = Color.White)
