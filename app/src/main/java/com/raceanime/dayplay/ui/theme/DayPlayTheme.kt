@@ -89,18 +89,20 @@ fun DayPlayTheme(
     val scheme = if (oledBlack) {
         base.copy(
             background = DayPlayColors.BgOled,
-            onBackground = Color(0xFFF8FAFC),
+            onBackground = DayPlayColors.TextPrimary,
             surface = Color(0xFF0A0A0E),
-            onSurface = Color(0xFFF8FAFC),
+            onSurface = DayPlayColors.TextPrimary,
             surfaceVariant = Color(0xFF15151C),
             onSurfaceVariant = Color(0xFFA8A8BD),
         )
     } else {
         base.copy(
-            background = if (dynamicColor) base.background else DayPlayColors.BgAurora,
-            onBackground = base.onBackground.takeIf { it != Color.Black } ?: DayPlayColors.TextPrimary,
-            onSurface = base.onSurface.takeIf { it != Color.Black } ?: DayPlayColors.TextPrimary,
-            onSurfaceVariant = base.onSurfaceVariant.takeIf { it != Color.Black } ?: DayPlayColors.TextSecondary,
+            background = DayPlayColors.BgAurora,
+            surface = DayPlayColors.Surface,
+            surfaceVariant = DayPlayColors.SurfaceHigh,
+            onBackground = DayPlayColors.TextPrimary,
+            onSurface = DayPlayColors.TextPrimary,
+            onSurfaceVariant = DayPlayColors.TextSecondary,
         )
     }
     MaterialTheme(

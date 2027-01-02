@@ -134,6 +134,18 @@ fun SettingsScreen(
                     ToggleRow("Paxsenix", b(DayPlayStore.KEY_LYRICS_PAXSENIX, true)) { app.store.setSetting(DayPlayStore.KEY_LYRICS_PAXSENIX, it.toString()) }
                     ToggleRow("LRCLIB", b(DayPlayStore.KEY_LYRICS_LRCLIB, true)) { app.store.setSetting(DayPlayStore.KEY_LYRICS_LRCLIB, it.toString()) }
                     ToggleRow("KuGou", b(DayPlayStore.KEY_LYRICS_KUGOU, true)) { app.store.setSetting(DayPlayStore.KEY_LYRICS_KUGOU, it.toString()) }
+                    ToggleRow("Auto-Romanise non-Latin lyrics", b(DayPlayStore.KEY_LYRICS_ROMANIZE, false)) { app.store.setSetting(DayPlayStore.KEY_LYRICS_ROMANIZE, it.toString()) }
+                    ToggleRow("Auto-Translate lyrics", b(DayPlayStore.KEY_LYRICS_TRANSLATE, false)) { app.store.setSetting(DayPlayStore.KEY_LYRICS_TRANSLATE, it.toString()) }
+                }
+            }
+            item {
+                SectionCard("Playback, Queue & Extensions") {
+                    ToggleRow("Infinite Queue (Radio Autoplay)", b(DayPlayStore.KEY_AUTOPLAY_RADIO, true)) {
+                        app.store.setSetting(DayPlayStore.KEY_AUTOPLAY_RADIO, it.toString())
+                    }
+                    ToggleRow("Cross-source fallback for broken extensions", b(DayPlayStore.KEY_CROSS_SOURCE_FALLBACK, true)) {
+                        app.store.setSetting(DayPlayStore.KEY_CROSS_SOURCE_FALLBACK, it.toString())
+                    }
                 }
             }
             item {

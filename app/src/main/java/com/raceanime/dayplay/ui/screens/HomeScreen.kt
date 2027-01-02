@@ -289,7 +289,18 @@ fun HomeScreen(
                 }
             }
             items(shelves, key = { it.id }) { shelf ->
-                ShelfSection(shelf = shelf, onItemClick = onItemClick)
+                ShelfSection(
+                    shelf = shelf,
+                    onItemClick = onItemClick,
+                    onItemWithQueue = { item, queue ->
+                        val t = item.track
+                        if (t != null) {
+                            app.playerController.playTrack(t, queue, queue.indexOf(t).coerceAtLeast(0))
+                        } else {
+                            onItemClick(item)
+                        }
+                    },
+                )
             }
         }
     }

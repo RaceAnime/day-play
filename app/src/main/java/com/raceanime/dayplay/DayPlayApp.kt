@@ -47,6 +47,8 @@ class DayPlayApp : Application() {
         private set
     lateinit var lyricsAggregator: LyricsAggregator
         private set
+    lateinit var lyricsTranslator: com.raceanime.dayplay.core.extras.LyricsTranslator
+        private set
     lateinit var spotifyMatcher: SpotifyMatcher
         private set
     lateinit var sponsorBlockClient: SponsorBlockClient
@@ -96,6 +98,7 @@ class DayPlayApp : Application() {
         audioFxEngine = AudioFxEngine(store)
         dataSourceFactory = DayPlayDataSourceFactory(this, httpClient)
         lyricsAggregator = LyricsAggregator(httpClient)
+        lyricsTranslator = com.raceanime.dayplay.core.extras.LyricsTranslator(httpClient)
         spotifyMatcher = SpotifyMatcher(httpClient)
         sponsorBlockClient = SponsorBlockClient(httpClient)
         lastFmClient = LastFmClient(httpClient)
@@ -136,6 +139,7 @@ class DayPlayApp : Application() {
             downloadManagerProvider = { downloadManager },
             sponsorBlockClient = sponsorBlockClient,
             lastFmClient = lastFmClient,
+            fetchRadioTracks = { seed -> registry.getRadioTracks(seed) },
         )
         videoProvider = YouTubeVideoProvider(httpClient, googleAuth, newPipeBridge)
         videoPlayerController = VideoPlayerController(

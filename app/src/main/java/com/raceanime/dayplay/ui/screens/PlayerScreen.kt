@@ -17,9 +17,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Delete
@@ -29,46 +31,56 @@ import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lyrics
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.raceanime.dayplay.DayPlayApp
+import com.raceanime.dayplay.data.DayPlayStore
 import com.raceanime.dayplay.player.RepeatMode
 import com.raceanime.dayplay.ui.components.AmbientBackdrop
 import com.raceanime.dayplay.ui.theme.DayPlayColors
+import kotlinx.coroutines.launch
 
 @Composable
 fun PlayerScreen(
@@ -76,15 +88,51 @@ fun PlayerScreen(
     oledBlack: Boolean,
     onCollapse: () -> Unit,
 ) {
+    val scope = rememberCoroutineScope()
     val state by app.playerController.state.collectAsState()
     val fx by app.audioFxEngine.state.collectAsState()
     val liked by app.store.likedTracks.collectAsState()
+    val settings by app.store.settings.collectAsState()
     val track = state.currentTrack ?: return
 
     var viewMode by remember { mutableIntStateOf(0) } // 0=Art, 1=Lyrics, 2=Queue
     var showEqDialog by remember { mutableStateOf(false) }
     var showSleepDialog by remember { mutableStateOf(false) }
+    var showLangDialog by remember { mutableStateOf(false) }
+    var translating by remember { mutableStateOf(false) }
+    var lyricsActionError by remember { mutableStateOf<String?>(null) }
+
+    val romanizeEnabled = (settings[DayPlayStore.KEY_LYRICS_ROMANIZE] ?: "false").toBooleanStrictOrNull() ?: false
+    val translateEnabled = (settings[DayPlayStore.KEY_LYRICS_TRANSLATE] ?: "false").toBooleanStrictOrNull() ?: false
+    val translateLang = settings[DayPlayStore.KEY_LYRICS_TRANSLATE_LANG]?.takeIf { it.isNotBlank() } ?: "en"
     val isLiked = liked.any { it.id == track.id && it.providerId == track.providerId }
+
+    // Auto-apply romanisation / translation whenever lyrics load and the user has them enabled
+    LaunchedEffect(state.lyrics?.title, state.lyrics?.source, romanizeEnabled, translateEnabled, translateLang) {
+        var cur = state.lyrics ?: return@LaunchedEffect
+        if (romanizeEnabled && !cur.isRomanized && app.lyricsTranslator.hasNonLatinScript(cur)) {
+            translating = true
+            lyricsActionError = null
+            app.lyricsTranslator.romanize(cur)
+                .onSuccess {
+                    cur = it
+                    app.playerController.updateLyrics(it)
+                }
+                .onFailure { lyricsActionError = "Romanise failed: ${it.message}" }
+            translating = false
+        }
+        if (translateEnabled && (!cur.isTranslated || cur.translationLang != translateLang)) {
+            translating = true
+            lyricsActionError = null
+            app.lyricsTranslator.translate(cur, translateLang)
+                .onSuccess {
+                    cur = it
+                    app.playerController.updateLyrics(it)
+                }
+                .onFailure { lyricsActionError = "Translate failed: ${it.message}" }
+            translating = false
+        }
+    }
 
     AmbientBackdrop(artworkUrl = track.artworkUrl, oledBlack = oledBlack) {
         Column(
@@ -120,6 +168,8 @@ fun PlayerScreen(
                         state.activeStream?.qualityLabel?.ifBlank { "Now Playing" } ?: "Now Playing",
                         style = MaterialTheme.typography.labelLarge,
                         color = DayPlayColors.Teal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 Row {
@@ -132,7 +182,7 @@ fun PlayerScreen(
                 }
             }
 
-            // Main center area: Artwork / Synced Lyrics / Reorderable Queue
+            // Main center area: Artwork / Synced Lyrics (+ Romanise & Translate) / Infinite Radio Queue
             Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 when (viewMode) {
                     0 -> {
@@ -161,64 +211,228 @@ fun PlayerScreen(
                     }
                     1 -> {
                         val lyr = state.lyrics
-                        if (lyr == null || (lyr.synced.isEmpty() && lyr.plain.isBlank())) {
-                            Text("No lyrics found for this track.", color = DayPlayColors.TextSecondary)
-                        } else if (lyr.synced.isNotEmpty()) {
-                            val activeIdx = lyr.synced.indexOfLast { state.positionMs >= it.startMs }.coerceAtLeast(0)
-                            LazyColumn(
-                                modifier = Modifier.fillMaxSize(),
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                itemsIndexed(lyr.synced) { idx, line ->
-                                    val isCurrent = idx == activeIdx
-                                    Text(
-                                        text = line.text,
-                                        style = if (isCurrent) MaterialTheme.typography.titleLarge else MaterialTheme.typography.bodyLarge,
-                                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (isCurrent) MaterialTheme.colorScheme.primary else DayPlayColors.TextSecondary,
-                                        textAlign = TextAlign.Center,
-                                        modifier = Modifier.fillMaxWidth().clickable { app.playerController.seekTo(line.startMs) },
-                                    )
+                                FilterChip(
+                                    selected = romanizeEnabled,
+                                    onClick = {
+                                        val next = !romanizeEnabled
+                                        app.store.setSetting(DayPlayStore.KEY_LYRICS_ROMANIZE, next.toString())
+                                        if (next && lyr != null && !lyr.isRomanized) {
+                                            scope.launch {
+                                                translating = true
+                                                lyricsActionError = null
+                                                app.lyricsTranslator.romanize(lyr)
+                                                    .onSuccess { app.playerController.updateLyrics(it) }
+                                                    .onFailure { lyricsActionError = "Romanise failed: ${it.message}" }
+                                                translating = false
+                                            }
+                                        }
+                                    },
+                                    label = { Text("Aa Romanise") },
+                                )
+                                FilterChip(
+                                    selected = translateEnabled,
+                                    onClick = {
+                                        val next = !translateEnabled
+                                        app.store.setSetting(DayPlayStore.KEY_LYRICS_TRANSLATE, next.toString())
+                                        if (next && lyr != null) {
+                                            scope.launch {
+                                                translating = true
+                                                lyricsActionError = null
+                                                app.lyricsTranslator.translate(lyr, translateLang)
+                                                    .onSuccess { app.playerController.updateLyrics(it) }
+                                                    .onFailure { lyricsActionError = "Translate failed: ${it.message}" }
+                                                translating = false
+                                            }
+                                        }
+                                    },
+                                    leadingIcon = { Icon(Icons.Rounded.Translate, null, Modifier.size(16.dp)) },
+                                    label = { Text(translateLang.uppercase()) },
+                                )
+                                TextButton(onClick = { showLangDialog = true }) {
+                                    Text("Lang", style = MaterialTheme.typography.labelLarge)
+                                }
+                                if (translating) {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                                 }
                             }
-                        } else {
-                            LazyColumn(modifier = Modifier.fillMaxSize()) {
-                                item { Text(lyr.plain, style = MaterialTheme.typography.bodyLarge, color = DayPlayColors.TextPrimary) }
+                            if (lyricsActionError != null) {
+                                Text(
+                                    lyricsActionError.orEmpty(),
+                                    color = DayPlayColors.Danger,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                                )
+                            }
+                            if (lyr == null || (lyr.synced.isEmpty() && lyr.plain.isBlank())) {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Text("No lyrics found for this track.", color = DayPlayColors.TextSecondary)
+                                }
+                            } else if (lyr.synced.isNotEmpty()) {
+                                val activeIdx = lyr.synced.indexOfLast { state.positionMs >= it.startMs }.coerceAtLeast(0)
+                                val listState = rememberLazyListState()
+                                LaunchedEffect(activeIdx) {
+                                    runCatching {
+                                        listState.animateScrollToItem((activeIdx - 2).coerceAtLeast(0))
+                                    }
+                                }
+                                LazyColumn(
+                                    state = listState,
+                                    modifier = Modifier.fillMaxSize(),
+                                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                                ) {
+                                    itemsIndexed(lyr.synced) { idx, line ->
+                                        val isCurrent = idx == activeIdx
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.10f) else androidx.compose.ui.graphics.Color.Transparent)
+                                                .clickable { app.playerController.seekTo(line.startMs) }
+                                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                        ) {
+                                            Text(
+                                                text = line.text,
+                                                style = if (isCurrent) MaterialTheme.typography.titleLarge else MaterialTheme.typography.bodyLarge,
+                                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                                color = if (isCurrent) MaterialTheme.colorScheme.onBackground else DayPlayColors.TextSecondary,
+                                                textAlign = TextAlign.Center,
+                                            )
+                                            if (romanizeEnabled && !line.romanized.isNullOrBlank()) {
+                                                Text(
+                                                    text = line.romanized.orEmpty(),
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontStyle = FontStyle.Italic,
+                                                    color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+                                                    textAlign = TextAlign.Center,
+                                                )
+                                            }
+                                            if (translateEnabled && !line.translation.isNullOrBlank()) {
+                                                Text(
+                                                    text = line.translation.orEmpty(),
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = if (isCurrent) DayPlayColors.Teal else DayPlayColors.Teal.copy(alpha = 0.55f),
+                                                    textAlign = TextAlign.Center,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    item {
+                                        Text(
+                                            "Source: ${lyr.source}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                        )
+                                    }
+                                }
+                            } else {
+                                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                                    item {
+                                        Text(
+                                            lyr.plain,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = DayPlayColors.TextPrimary,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                     2 -> {
-                        LazyColumn(modifier = Modifier.fillMaxSize()) {
-                            itemsIndexed(state.queue) { idx, qTrack ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { app.playerController.playTrack(qTrack, state.queue, idx) }
-                                        .padding(vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                FilterChip(
+                                    selected = state.autoplayRadio,
+                                    onClick = { app.playerController.toggleAutoplayRadio() },
+                                    leadingIcon = { Icon(Icons.Rounded.AllInclusive, null, Modifier.size(16.dp)) },
+                                    label = { Text(if (state.autoplayRadio) "Infinite Queue: On" else "Infinite Queue: Off") },
+                                )
+                                OutlinedButton(
+                                    onClick = { app.playerController.startRadioForCurrent() },
+                                    enabled = !state.isLoadingRadio,
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            qTrack.title,
-                                            fontWeight = if (idx == state.currentIndex) FontWeight.Bold else FontWeight.Normal,
-                                            color = if (idx == state.currentIndex) MaterialTheme.colorScheme.primary else DayPlayColors.TextPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(qTrack.artist, style = MaterialTheme.typography.bodyMedium, color = DayPlayColors.TextSecondary, maxLines = 1)
+                                    if (state.isLoadingRadio) {
+                                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        Icon(Icons.Rounded.Radio, null, Modifier.size(16.dp))
                                     }
-                                    if (idx > 0) {
-                                        IconButton(onClick = { app.playerController.moveQueueItem(idx, idx - 1) }) {
-                                            Icon(Icons.Rounded.ArrowUpward, contentDescription = "Move up")
+                                    Spacer(Modifier.size(4.dp))
+                                    Text("Fill Radio", style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
+                            LazyColumn(modifier = Modifier.fillMaxSize()) {
+                                itemsIndexed(state.queue) { idx, qTrack ->
+                                    val isCurrent = idx == state.currentIndex
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else androidx.compose.ui.graphics.Color.Transparent)
+                                            .clickable { app.playerController.playTrack(qTrack, state.queue, idx) }
+                                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(42.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(DayPlayColors.SurfaceHigh),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            if (!qTrack.artworkUrl.isNullOrBlank()) {
+                                                AsyncImage(
+                                                    model = qTrack.artworkUrl,
+                                                    contentDescription = null,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize(),
+                                                )
+                                            } else {
+                                                Icon(Icons.Rounded.MusicNote, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                                            }
                                         }
-                                    }
-                                    if (idx < state.queue.lastIndex) {
-                                        IconButton(onClick = { app.playerController.moveQueueItem(idx, idx + 1) }) {
-                                            Icon(Icons.Rounded.ArrowDownward, contentDescription = "Move down")
+                                        Spacer(Modifier.size(10.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                qTrack.title,
+                                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (isCurrent) MaterialTheme.colorScheme.primary else DayPlayColors.TextPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                qTrack.artist,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = DayPlayColors.TextSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
                                         }
-                                    }
-                                    IconButton(onClick = { app.playerController.removeFromQueue(idx) }) {
-                                        Icon(Icons.Rounded.Delete, contentDescription = "Remove")
+                                        if (idx > 0) {
+                                            IconButton(onClick = { app.playerController.moveQueueItem(idx, idx - 1) }, modifier = Modifier.size(36.dp)) {
+                                                Icon(Icons.Rounded.ArrowUpward, contentDescription = "Move up", modifier = Modifier.size(18.dp))
+                                            }
+                                        }
+                                        if (idx < state.queue.lastIndex) {
+                                            IconButton(onClick = { app.playerController.moveQueueItem(idx, idx + 1) }, modifier = Modifier.size(36.dp)) {
+                                                Icon(Icons.Rounded.ArrowDownward, contentDescription = "Move down", modifier = Modifier.size(18.dp))
+                                            }
+                                        }
+                                        IconButton(onClick = { app.playerController.removeFromQueue(idx) }, modifier = Modifier.size(36.dp)) {
+                                            Icon(Icons.Rounded.Delete, contentDescription = "Remove", modifier = Modifier.size(18.dp))
+                                        }
                                     }
                                 }
                             }
@@ -347,6 +561,48 @@ fun PlayerScreen(
                 }
             },
             confirmButton = { TextButton(onClick = { showSleepDialog = false }) { Text("Close") } },
+        )
+    }
+
+    if (showLangDialog) {
+        AlertDialog(
+            onDismissRequest = { showLangDialog = false },
+            title = { Text("Translate Lyrics To") },
+            text = {
+                LazyColumn(modifier = Modifier.height(320.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    itemsIndexed(app.lyricsTranslator.supportedLanguages) { _, lang ->
+                        val selected = lang.code == translateLang
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else androidx.compose.ui.graphics.Color.Transparent)
+                                .clickable {
+                                    app.store.setSetting(DayPlayStore.KEY_LYRICS_TRANSLATE_LANG, lang.code)
+                                    app.store.setSetting(DayPlayStore.KEY_LYRICS_TRANSLATE, "true")
+                                    showLangDialog = false
+                                    state.lyrics?.let { cur ->
+                                        scope.launch {
+                                            translating = true
+                                            lyricsActionError = null
+                                            app.lyricsTranslator.translate(cur, lang.code)
+                                                .onSuccess { app.playerController.updateLyrics(it) }
+                                                .onFailure { lyricsActionError = "Translate failed: ${it.message}" }
+                                            translating = false
+                                        }
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(lang.label, color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+                            Text(lang.code.uppercase(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showLangDialog = false }) { Text("Close") } },
         )
     }
 }

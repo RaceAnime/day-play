@@ -318,5 +318,10 @@ class DayPlayStore(private val context: Context) {
         const val KEY_QOBUZ_TOKEN = "qobuz.token"
         const val KEY_QOBUZ_APP_ID = "qobuz.app_id"
         const val KEY_SHAZAM_ENDPOINT = "extras.shazam_endpoint"
+        const val KEY_AUTOPLAY_RADIO = "player.autoplay_radio"
+        const val KEY_LYRICS_ROMANIZE = "lyrics.romanize"
+        const val KEY_LYRICS_TRANSLATE = "lyrics.translate"
+        const val KEY_LYRICS_TRANSLATE_LANG = "lyrics.translate_lang"
+        const val KEY_CROSS_SOURCE_FALLBACK = "extensions.cross_source_fallback"
     }
 }

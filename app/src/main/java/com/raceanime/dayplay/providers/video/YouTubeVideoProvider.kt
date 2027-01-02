@@ -87,9 +87,11 @@ class YouTubeVideoProvider(
             if (root != null) {
                 collected += extractVideoRenderers(root)
             }
-            // 2. Signed-out FEwhat_to_watch returns 0 videoRenderers on YouTube Web — fall back to real live queries
-            if (collected.isEmpty()) {
-                val fallbackQueries = listOf("popular music videos 2026", "trending videos today")
+            // 2. Check AFTER Shorts filtering — modern signed-in feeds may only yield Shorts if regular renderers change,
+            //    so fall back to live queries whenever regular video count is too low.
+            val regularCount = collected.count { !it.isShort }
+            if (regularCount < 4) {
+                val fallbackQueries = listOf("trending videos today", "popular music videos 2026", "tech gaming highlights")
                 for (q in fallbackQueries) {
                     val searchBody = buildJsonObject {
                         putWebContext()
@@ -99,25 +101,25 @@ class YouTubeVideoProvider(
                     if (sRoot != null) {
                         collected += extractVideoRenderers(sRoot)
                     }
-                    if (collected.size >= 18) break
+                    if (collected.count { !it.isShort } >= 16) break
                 }
             }
-            // 3. When Shorts: On is toggled, make sure real Shorts actually appear near the top/in-feed
-            if (showShorts && collected.count { it.isShort } < 3) {
+            // 3. When Shorts: On is toggled, make sure real Shorts populate the dedicated 9:16 Shorts shelf
+            if (showShorts && collected.count { it.isShort } < 6) {
                 val shortsBody = buildJsonObject {
                     putWebContext()
                     put("query", "#shorts trending")
                 }
                 val shRoot = post("https://www.youtube.com/youtubei/v1/search?prettyPrint=false", shortsBody)
                 if (shRoot != null) {
-                    val shorts = extractVideoRenderers(shRoot).filter { it.isShort }.take(8)
-                    collected.addAll(0, shorts)
+                    val shorts = extractVideoRenderers(shRoot).filter { it.isShort }.take(12)
+                    collected += shorts
                 }
             }
             val distinct = collected.distinctBy { it.id }
             val filtered = if (showShorts) distinct else distinct.filterNot { it.isShort }
             if (filtered.isEmpty()) {
-                error("YouTube returned 0 video items (signed-out feed empty and fallback search returned no videoRenderers).")
+                error("YouTube returned 0 video items (browse feed and fallback search returned no matching renderers).")
             }
             filtered
         }
@@ -133,6 +135,16 @@ class YouTubeVideoProvider(
             ?: return@withContext emptyList()
         val videos = extractVideoRenderers(root)
         if (showShorts) videos else videos.filterNot { it.isShort }
+    }
+
+    suspend fun fetchShortsFeed(seedQuery: String = "#shorts trending"): List<VideoItem> = withContext(Dispatchers.IO) {
+        val body = buildJsonObject {
+            putWebContext()
+            put("query", seedQuery)
+        }
+        val root = post("https://www.youtube.com/youtubei/v1/search?prettyPrint=false", body)
+            ?: return@withContext emptyList()
+        extractVideoRenderers(root).filter { it.isShort }.distinctBy { it.id }
     }
 
     suspend fun loadSubscriptionsFeed(localSubs: List<VideoSubscription>, showShorts: Boolean): List<VideoItem> =
@@ -624,6 +636,73 @@ class YouTubeVideoProvider(
                 durationSec = durSec,
                 viewCountLabel = r["shortViewCountText"]?.runsText() ?: r["viewCountText"]?.runsText().orEmpty(),
                 publishedLabel = r["publishedTimeText"]?.runsText().orEmpty(),
+                isShort = isShort,
+                isLive = isLive,
+            )
+        }
+        // Modern YouTube mobile/home renderer (`videoWithContextRenderer`)
+        for (r in findObjects(root, "videoWithContextRenderer")) {
+            val vid = r.str("videoId") ?: continue
+            val title = r["headline"]?.runsText().orEmpty()
+                .ifBlank { r["title"]?.runsText().orEmpty() }
+                .ifBlank { continue }
+            val byline = r["shortBylineText"] ?: r["longBylineText"]
+            val chName = byline?.runsText().orEmpty()
+            val chId = findObjects(byline ?: JsonObject(emptyMap()), "browseEndpoint").firstOrNull()?.str("browseId").orEmpty()
+            val lengthText = r["lengthText"]?.runsText().orEmpty()
+            val isLive = lengthText.isBlank() && r["badges"]?.toString()?.contains("LIVE", true) == true
+            val durSec = parseDurationSec(lengthText)
+            val isShort = title.contains("#shorts", true) || r.toString().contains("/shorts/") || r.toString().contains("reelWatchEndpoint")
+            out += VideoItem(
+                id = vid,
+                title = title,
+                channelName = chName,
+                channelId = chId,
+                channelAvatarUrl = r["channelThumbnail"]?.bestThumb(),
+                thumbnailUrl = r["thumbnail"]?.bestThumb() ?: "https://i.ytimg.com/vi/$vid/hqdefault.jpg",
+                durationSec = durSec,
+                viewCountLabel = r["shortViewCountText"]?.runsText().orEmpty(),
+                publishedLabel = r["publishedTimeText"]?.runsText().orEmpty(),
+                isShort = isShort,
+                isLive = isLive,
+            )
+        }
+        // Modern YouTube 2026+ ViewModel renderer (`lockupViewModel`)
+        for (r in findObjects(root, "lockupViewModel")) {
+            val contentType = r.str("contentType").orEmpty()
+            if (contentType.contains("PLAYLIST", true) || contentType.contains("PODCAST", true)) continue
+            val vid = r["rendererContext"].asObj()?.get("commandContext").asObj()?.get("onTap").asObj()
+                ?.get("innertubeCommand").asObj()?.get("watchEndpoint").asObj()?.str("videoId")
+                ?: r.str("contentId")?.takeIf { it.length == 11 }
+                ?: continue
+            val metaVm = r["metadata"].asObj()?.get("lockupMetadataViewModel").asObj()
+            val title = metaVm?.get("title").asObj()?.str("content").orEmpty()
+                .ifBlank { r["rendererContext"].asObj()?.get("accessibilityContext").asObj()?.str("label").orEmpty() }
+            if (title.isBlank()) continue
+            val rows = metaVm?.get("metadata").asObj()?.get("contentMetadataViewModel").asObj()?.get("metadataRows").asArr()
+            val firstRowParts = rows?.firstOrNull().asObj()?.get("metadataParts").asArr()
+            val secondRowParts = rows?.getOrNull(1).asObj()?.get("metadataParts").asArr()
+            val chName = firstRowParts?.firstOrNull().asObj()?.get("text").asObj()?.str("content").orEmpty()
+            val viewLabel = secondRowParts?.getOrNull(0).asObj()?.get("text").asObj()?.str("content").orEmpty()
+            val pubLabel = secondRowParts?.getOrNull(1).asObj()?.get("text").asObj()?.str("content").orEmpty()
+            val chAvatar = metaVm?.get("image").asObj()?.get("decoratedAvatarViewModel").asObj()
+                ?.get("avatar").asObj()?.get("avatarViewModel").asObj()?.get("image").asObj()
+                ?.get("sources").asArr()?.lastOrNull().asObj()?.str("url")
+            val thumb = r["contentImage"].asObj()?.get("thumbnailViewModel").asObj()
+                ?.get("image").asObj()?.get("sources").asArr()?.lastOrNull().asObj()?.str("url")
+                ?: "https://i.ytimg.com/vi/$vid/hqdefault.jpg"
+            val overlayText = findObjects(r, "thumbnailBadgeViewModel").firstOrNull()?.str("text").orEmpty()
+            val isLive = overlayText.contains("LIVE", true)
+            val isShort = title.contains("#shorts", true) || overlayText.contains("SHORTS", true) || r.toString().contains("/shorts/")
+            out += VideoItem(
+                id = vid,
+                title = title,
+                channelName = chName,
+                channelAvatarUrl = chAvatar,
+                thumbnailUrl = thumb,
+                durationSec = parseDurationSec(overlayText),
+                viewCountLabel = viewLabel,
+                publishedLabel = pubLabel,
                 isShort = isShort,
                 isLive = isLive,
             )

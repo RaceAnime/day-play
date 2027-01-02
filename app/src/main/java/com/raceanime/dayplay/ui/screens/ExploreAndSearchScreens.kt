@@ -280,9 +280,19 @@ fun SearchScreen(
                         )
                     }
                 }
-                items(group.items.take(10), key = { "${group.providerId}_${it.id}" }) { item ->
+                val groupTracks = group.items.mapNotNull { it.track }
+                items(group.items.take(15), key = { "${group.providerId}_${it.id}" }) { item ->
                     val t = item.track ?: Track(item.id, item.providerId, item.title, item.subtitle, artworkUrl = item.artworkUrl)
-                    TrackRow(track = t, onClick = { onItemClick(item) })
+                    TrackRow(
+                        track = t,
+                        onClick = {
+                            if (item.track != null && groupTracks.size > 1) {
+                                app.playerController.playTrack(item.track!!, groupTracks, groupTracks.indexOf(item.track).coerceAtLeast(0))
+                            } else {
+                                onItemClick(item)
+                            }
+                        },
+                    )
                 }
             }
         }

@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -38,6 +39,7 @@ import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Subscriptions
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -68,6 +70,7 @@ import com.raceanime.dayplay.core.model.ShelfStyle
 import com.raceanime.dayplay.core.model.Track
 import com.raceanime.dayplay.core.provider.MusicProvider
 import com.raceanime.dayplay.player.PlayerUiState
+import com.raceanime.dayplay.player.VideoPlayerState
 import com.raceanime.dayplay.ui.theme.DayPlayColors
 
 enum class DayPlayTab(val label: String, val icon: ImageVector) {
@@ -430,7 +433,16 @@ fun TrackRow(
 fun ShelfSection(
     shelf: Shelf,
     onItemClick: (FeedItem) -> Unit,
+    onItemWithQueue: ((FeedItem, List<Track>) -> Unit)? = null,
 ) {
+    val shelfTracks = shelf.items.mapNotNull { it.track }
+    val handleClick: (FeedItem) -> Unit = { item ->
+        if (onItemWithQueue != null && item.track != null && shelfTracks.size > 1) {
+            onItemWithQueue(item, shelfTracks)
+        } else {
+            onItemClick(item)
+        }
+    }
     Column(modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
         Text(
             text = shelf.title,
@@ -442,7 +454,7 @@ fun ShelfSection(
         if (shelf.style == ShelfStyle.LIST_ROWS) {
             shelf.items.forEach { item ->
                 val t = item.track ?: Track(item.id, item.providerId, item.title, item.subtitle, artworkUrl = item.artworkUrl)
-                TrackRow(track = t, onClick = { onItemClick(item) })
+                TrackRow(track = t, onClick = { handleClick(item) })
             }
         } else {
             LazyRow(
@@ -454,7 +466,7 @@ fun ShelfSection(
                         modifier = Modifier
                             .width(160.dp)
                             .clip(RoundedCornerShape(20.dp))
-                            .clickable { onItemClick(item) }
+                            .clickable { handleClick(item) }
                             .padding(2.dp),
                     ) {
                         Box(
@@ -513,6 +525,92 @@ fun ShelfSection(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+fun VideoMiniPlayerBar(
+    state: VideoPlayerState,
+    onTogglePlay: () -> Unit,
+    onExpand: () -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val video = state.currentVideo ?: return
+    val progress = if (state.durationMs > 0L) (state.positionMs.toFloat() / state.durationMs).coerceIn(0f, 1f) else 0f
+    GlassCard(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .clickable { onExpand() },
+        shape = RoundedCornerShape(20.dp),
+    ) {
+        Column {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(78.dp)
+                        .aspectRatio(16f / 9f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color.Black),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (!video.thumbnailUrl.isNullOrBlank()) {
+                        AsyncImage(
+                            model = video.thumbnailUrl,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        Icon(Icons.Rounded.PlayCircle, contentDescription = null, tint = Color.White)
+                    }
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        state.displayTitle.ifBlank { video.title },
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        listOfNotNull(
+                            video.channelName.takeIf { it.isNotBlank() },
+                            if (state.isBuffering) "Buffering…" else if (state.isPlaying) "Playing" else "Paused",
+                        ).joinToString(" • "),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                IconButton(onClick = onTogglePlay, modifier = Modifier.size(44.dp)) {
+                    Icon(
+                        if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = "Play/Pause",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                IconButton(onClick = onClose, modifier = Modifier.size(44.dp)) {
+                    Icon(
+                        Icons.Rounded.Close,
+                        contentDescription = "Close video",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            LinearProgressIndicator(
+                progress = { progress },
+                modifier = Modifier.fillMaxWidth().height(2.dp),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = Color.Transparent,
+            )
         }
     }
 }

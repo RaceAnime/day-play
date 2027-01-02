@@ -126,6 +126,7 @@ fun VideoHomeScreen(
     onModeChange: (AppMode) -> Unit,
     onOpenSettings: () -> Unit,
     onOpenChannel: (String) -> Unit,
+    onOpenShorts: (List<VideoItem>, Int) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val settings by app.store.settings.collectAsState()
@@ -150,9 +151,12 @@ fun VideoHomeScreen(
 
     LaunchedEffect(mode, showShorts, account.isSignedIn) { load() }
 
+    val shortVideos = remember(videos) { videos.filter { it.isShort } }
+    val regularVideos = remember(videos) { videos.filterNot { it.isShort } }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize().statusBarsPadding(),
-        contentPadding = PaddingValues(bottom = 200.dp),
+        contentPadding = PaddingValues(bottom = 220.dp),
     ) {
         item {
             Row(
@@ -228,7 +232,15 @@ fun VideoHomeScreen(
                 }
             }
         } else {
-            items(videos, key = { it.id }) { v ->
+            if (showShorts && shortVideos.isNotEmpty()) {
+                item(key = "shorts_shelf") {
+                    ShortsShelfSection(
+                        shorts = shortVideos,
+                        onOpenShort = { idx -> onOpenShorts(shortVideos, idx) },
+                    )
+                }
+            }
+            items(regularVideos, key = { it.id }) { v ->
                 VideoCard(
                     item = v,
                     onClick = { app.videoPlayerController.openVideo(v) },
@@ -325,6 +337,7 @@ fun VideoSearchScreen(
 fun VideoSubscriptionsScreen(
     app: DayPlayApp,
     onOpenChannel: (String) -> Unit,
+    onOpenShorts: (List<VideoItem>, Int) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -362,9 +375,12 @@ fun VideoSubscriptionsScreen(
         loading = false
     }
 
+    val shortVideos = remember(feed) { feed.filter { it.isShort } }
+    val regularVideos = remember(feed) { feed.filterNot { it.isShort } }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize().statusBarsPadding(),
-        contentPadding = PaddingValues(bottom = 200.dp),
+        contentPadding = PaddingValues(bottom = 220.dp),
     ) {
         item {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -407,7 +423,15 @@ fun VideoSubscriptionsScreen(
                 }
             }
         } else {
-            items(feed, key = { it.id }) { v ->
+            if (showShorts && shortVideos.isNotEmpty()) {
+                item(key = "subs_shorts_shelf") {
+                    ShortsShelfSection(
+                        shorts = shortVideos,
+                        onOpenShort = { idx -> onOpenShorts(shortVideos, idx) },
+                    )
+                }
+            }
+            items(regularVideos, key = { it.id }) { v ->
                 VideoCard(
                     item = v,
                     onClick = { app.videoPlayerController.openVideo(v) },
@@ -516,15 +540,54 @@ fun VideoCard(
                 )
             }
         }
-        Spacer(Modifier.height(8.dp))
-        Text(item.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        Text(
-            listOf(item.channelName, item.viewCountLabel, item.publishedLabel).filter { it.isNotBlank() }.joinToString(" • "),
-            style = MaterialTheme.typography.bodyMedium,
-            color = DayPlayColors.TextSecondary,
-            modifier = Modifier.clickable { onChannelClick() },
-            maxLines = 1,
-        )
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .clickable { onChannelClick() },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (!item.channelAvatarUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        model = item.channelAvatarUrl,
+                        contentDescription = item.channelName,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Text(
+                        text = item.channelName.firstOrNull()?.uppercase() ?: "Y",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    item.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    listOf(item.channelName, item.viewCountLabel, item.publishedLabel).filter { it.isNotBlank() }.joinToString(" • "),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.clickable { onChannelClick() },
+                )
+            }
+        }
     }
 }
 
@@ -609,7 +672,7 @@ fun VideoPlayerScreen(
                                 audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, (cur + dir).coerceIn(0, max), 0)
                             }
                         } else if (dragAmount > 50f) {
-                            app.videoPlayerController.closePlayer()
+                            app.videoPlayerController.minimizePlayer()
                         } else if (dragAmount < -50f && !state.isFullscreen) {
                             app.videoPlayerController.toggleFullscreen()
                         }
@@ -685,7 +748,7 @@ fun VideoPlayerScreen(
                     modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(6.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    IconButton(onClick = { app.videoPlayerController.closePlayer() }) {
+                    IconButton(onClick = { app.videoPlayerController.minimizePlayer() }) {
                         Icon(Icons.Rounded.KeyboardArrowDown, "Minimize", tint = Color.White)
                     }
                     Row {

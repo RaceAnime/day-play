@@ -480,11 +480,20 @@ class EchoEapkProviderAdapter(
         return FeedPage(items, page.continuation, feed.tabs.map { FeedTab(it.id, it.title) })
     }
 
+    private val legacyTrackCache = java.util.concurrent.ConcurrentHashMap<String, LegacyTrack>()
+
     override suspend fun resolveStream(track: Track): StreamInfo {
         val c = client as? TrackClient ?: error("$name does not support TrackClient")
-        val loaded = c.loadTrack(track.toLegacyTrack(), isDownload = false)
-        val server = loaded.streamables.filter { it.type == Streamable.MediaType.Server }.maxByOrNull { it.quality }
-            ?: error("No playable streamable returned by $name")
+        val legacyInput = track.toLegacyTrack()
+        val loaded = c.loadTrack(legacyInput, isDownload = false)
+        legacyTrackCache[track.id] = loaded
+        val candidates = loaded.streamables.ifEmpty { legacyInput.streamables }
+        val server = candidates.filter { it.type == Streamable.MediaType.Server }.maxByOrNull { it.quality }
+            ?: candidates.maxByOrNull { it.quality }
+            ?: error(
+                "No playable streamable returned by $name for '${track.title}' " +
+                    "(streamables=${candidates.size}: ${candidates.joinToString { "${it.type}" }})",
+            )
         val media = c.loadStreamableMedia(server, isDownload = false)
         return extractStreamInfo(media, server.title ?: "Echo .eapk")
     }
@@ -492,7 +501,9 @@ class EchoEapkProviderAdapter(
     override suspend fun resolveDownloadStream(track: Track): StreamInfo? {
         val c = client as? TrackClient ?: return null
         val loaded = runCatching { c.loadTrack(track.toLegacyTrack(), isDownload = true) }.getOrNull() ?: return null
-        val server = loaded.streamables.filter { it.type == Streamable.MediaType.Server }.maxByOrNull { it.quality } ?: return null
+        val server = loaded.streamables.filter { it.type == Streamable.MediaType.Server }.maxByOrNull { it.quality }
+            ?: loaded.streamables.maxByOrNull { it.quality }
+            ?: return null
         val media = runCatching { c.loadStreamableMedia(server, isDownload = true) }.getOrNull() ?: return null
         return runCatching { extractStreamInfo(media, "Download") }.getOrNull()
     }
@@ -600,7 +611,7 @@ class EchoEapkProviderAdapter(
     private fun extractStreamInfo(media: Streamable.Media, label: String): StreamInfo = when (media) {
         is Streamable.Media.Server -> {
             val src = media.sources.firstOrNull { it is Streamable.Source.Http } as? Streamable.Source.Http
-                ?: error("Legacy .eapk returned no HTTP stream source")
+                ?: error("Legacy .eapk returned no HTTP stream source (sources=${media.sources.map { it::class.java.simpleName }})")
             StreamInfo(
                 url = src.request.url,
                 headers = src.request.headers,
@@ -609,7 +620,7 @@ class EchoEapkProviderAdapter(
                 sourceProviderId = id,
             )
         }
-        else -> error("Unsupported Streamable.Media type from $name")
+        else -> error("Unsupported Streamable.Media type '${media::class.java.simpleName}' from $name")
     }
 
     private fun LegacyShelf.toDayPlayShelf(): Shelf? = when (this) {
@@ -627,24 +638,30 @@ class EchoEapkProviderAdapter(
         else -> null
     }
 
-    private fun LegacyTrack.toDayPlayTrack() = Track(
-        id = id,
-        providerId = this@EchoEapkProviderAdapter.id,
-        title = title,
-        artist = artists.joinToString(", ") { it.name },
-        album = album?.title.orEmpty(),
-        durationMs = duration ?: 0L,
-        artworkUrl = cover.toUrl(),
-        isExplicit = isExplicit,
-    )
+    private fun LegacyTrack.toDayPlayTrack(): Track {
+        legacyTrackCache[id] = this
+        return Track(
+            id = id,
+            providerId = this@EchoEapkProviderAdapter.id,
+            title = title,
+            artist = artists.joinToString(", ") { it.name },
+            album = album?.title.orEmpty(),
+            albumId = album?.id,
+            artistId = artists.firstOrNull()?.id,
+            durationMs = duration ?: 0L,
+            artworkUrl = cover.toUrl(),
+            isExplicit = isExplicit,
+        )
+    }
 
     private fun Track.toFeedItem() = FeedItem(id, providerId, ItemKind.TRACK, title, artist, artworkUrl, this)
 
-    private fun Track.toLegacyTrack() = LegacyTrack(
-        id = id,
-        title = title,
-        artists = if (artist.isBlank()) emptyList() else listOf(LegacyArtist(artist, artist)),
-    )
+    private fun Track.toLegacyTrack(): LegacyTrack =
+        legacyTrackCache[id] ?: LegacyTrack(
+            id = id,
+            title = title,
+            artists = if (artist.isBlank()) emptyList() else listOf(LegacyArtist(artistId ?: artist, artist)),
+        )
 
     private fun ImageHolder?.toUrl(): String? = when (this) {
         is ImageHolder.NetworkRequestImageHolder -> request.url

@@ -160,6 +160,7 @@ data class LyricLine(
     val text: String,
     val words: List<LyricWord> = emptyList(),
     val translation: String? = null,
+    val romanized: String? = null,
 )
 
 @Serializable
@@ -169,6 +170,9 @@ data class LyricsResult(
     val synced: List<LyricLine> = emptyList(),
     val plain: String = "",
     val hasWordSync: Boolean = false,
+    val isRomanized: Boolean = false,
+    val isTranslated: Boolean = false,
+    val translationLang: String? = null,
 )
 
 @Serializable

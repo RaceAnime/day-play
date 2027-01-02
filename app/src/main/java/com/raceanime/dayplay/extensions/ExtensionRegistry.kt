@@ -783,8 +783,49 @@ class ExtensionRegistry(
             return StreamInfo(direct, headers = track.headers, mimeType = track.mimeType, sourceProviderId = track.providerId)
         }
         val provider = getProvider(track.providerId) as? TrackProvider
-            ?: error("Provider '${track.providerId}' is not active or does not support audio playback.")
-        return provider.resolveStream(track)
+            ?: return crossSourceFallbackOrError(
+                track,
+                IllegalStateException("Provider '${track.providerId}' is not active or does not support audio playback."),
+            )
+        return try {
+            provider.resolveStream(track)
+        } catch (e: Exception) {
+            crossSourceFallbackOrError(track, e)
+        }
+    }
+
+    private suspend fun crossSourceFallbackOrError(track: Track, originalError: Throwable): StreamInfo {
+        val allowFallback = store.getBool(DayPlayStore.KEY_CROSS_SOURCE_FALLBACK, true)
+        if (!allowFallback || track.providerId == youtubeMusic.id || track.title.isBlank()) {
+            throw originalError
+        }
+        val query = listOf(track.title, track.artist).filter { it.isNotBlank() }.joinToString(" ")
+        val matched = runCatching {
+            youtubeMusic.search(query).items.firstOrNull { it.track != null }?.track
+        }.getOrNull() ?: throw originalError
+        val stream = runCatching { youtubeMusic.resolveStream(matched) }.getOrNull() ?: throw originalError
+        return stream.copy(
+            qualityLabel = "Matched • ${stream.qualityLabel.ifBlank { "YT Music" }}",
+        )
+    }
+
+    suspend fun getRadioTracks(seedTrack: Track): List<Track> {
+        // 1. Try seed track's own provider if it implements RadioProvider
+        (getProvider(seedTrack.providerId) as? com.raceanime.dayplay.core.provider.RadioProvider)?.let { rp ->
+            val tracks = runCatching { rp.getRadioTracks(seedTrack) }.getOrDefault(emptyList())
+            if (tracks.isNotEmpty()) return tracks
+        }
+        // 2. Fallback to YouTube Music Radio (works for any song across JioSaavn, Local, Extensions, etc.)
+        if (seedTrack.providerId == youtubeMusic.id) {
+            val yt = runCatching { youtubeMusic.getRadioTracks(seedTrack) }.getOrDefault(emptyList())
+            if (yt.isNotEmpty()) return yt
+        }
+        val query = listOf(seedTrack.title, seedTrack.artist).filter { it.isNotBlank() }.joinToString(" ")
+        if (query.isBlank()) return emptyList()
+        val matched = runCatching {
+            youtubeMusic.search(query).items.firstOrNull { it.track != null }?.track
+        }.getOrNull() ?: return emptyList()
+        return runCatching { youtubeMusic.getRadioTracks(matched) }.getOrDefault(emptyList())
     }
 
     suspend fun fetchLyrics(track: Track): LyricsResult? {

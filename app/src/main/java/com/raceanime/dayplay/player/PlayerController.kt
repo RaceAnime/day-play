@@ -58,11 +58,13 @@ data class PlayerUiState(
     val canvas: CanvasInfo? = null,
     val error: String? = null,
     val isPlayerExpanded: Boolean = false,
+    val autoplayRadio: Boolean = true,
+    val isLoadingRadio: Boolean = false,
 )
 
 /**
- * Unified playback controller managing queue, reorder, gapless, crossfade, speed/pitch,
- * sleep timer, repeat/shuffle, stream augmentation (.arch), multi-source lyrics,
+ * Unified playback controller managing queue, reorder, infinite radio autoplay, gapless, crossfade,
+ * speed/pitch, sleep timer, repeat/shuffle, stream augmentation (.arch), multi-source lyrics,
  * SponsorBlock skipping, Last.fm scrobbling, and extension Tracker hooks.
  */
 @OptIn(UnstableApi::class)
@@ -80,6 +82,7 @@ class PlayerController(
     private val downloadManagerProvider: () -> DownloadManager,
     private val sponsorBlockClient: SponsorBlockClient,
     private val lastFmClient: LastFmClient,
+    private val fetchRadioTracks: suspend (Track) -> List<Track> = { emptyList() },
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var exoPlayer: ExoPlayer? = null
@@ -87,11 +90,14 @@ class PlayerController(
     private var progressJob: Job? = null
     private var sleepJob: Job? = null
     private var loadJob: Job? = null
+    private var radioJob: Job? = null
     private var skipSegments: List<SkipSegment> = emptyList()
     private var lastScrobbleTrackId: String? = null
     private var startedAtSec: Long = 0L
 
-    private val _state = MutableStateFlow(PlayerUiState())
+    private val _state = MutableStateFlow(
+        PlayerUiState(autoplayRadio = store.getBool(DayPlayStore.KEY_AUTOPLAY_RADIO, true)),
+    )
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
 
     private val playerListener = object : Player.Listener {
@@ -222,7 +228,7 @@ class PlayerController(
                     launch { lastFmClient.updateNowPlaying(track, creds) }
                 }
 
-                // Parallel enrichment: lyrics, canvas, SponsorBlock skip segments
+                // Parallel enrichment: lyrics, canvas, SponsorBlock skip segments, infinite radio queue
                 launch {
                     val lyr = runCatching { fetchLyrics(track) }.getOrNull()
                     if (_state.value.currentTrack?.id == track.id) {
@@ -235,6 +241,7 @@ class PlayerController(
                         _state.update { it.copy(canvas = c) }
                     }
                 }
+                maybeFillRadioQueue(track)
                 skipSegments = emptyList()
                 if (store.getBool(DayPlayStore.KEY_SPONSORBLOCK, false) && track.providerId == "ytmusic") {
                     launch {
@@ -243,6 +250,46 @@ class PlayerController(
                 }
             } catch (e: Exception) {
                 _state.update { it.copy(error = e.message ?: "Failed to play track", isBuffering = false, isPlaying = false) }
+            }
+        }
+    }
+
+    fun updateLyrics(lyrics: LyricsResult) {
+        _state.update { it.copy(lyrics = lyrics) }
+    }
+
+    fun toggleAutoplayRadio() {
+        val next = !_state.value.autoplayRadio
+        store.setSetting(DayPlayStore.KEY_AUTOPLAY_RADIO, next.toString())
+        _state.update { it.copy(autoplayRadio = next) }
+        if (next) {
+            _state.value.currentTrack?.let { maybeFillRadioQueue(it, force = true) }
+        }
+    }
+
+    fun startRadioForCurrent() {
+        val cur = _state.value.currentTrack ?: return
+        maybeFillRadioQueue(cur, force = true)
+    }
+
+    private fun maybeFillRadioQueue(seed: Track, force: Boolean = false) {
+        val s = _state.value
+        if (!force && !s.autoplayRadio) return
+        val remaining = s.queue.lastIndex - s.currentIndex
+        if (!force && remaining > 2) return
+        if (radioJob?.isActive == true) return
+        radioJob = scope.launch {
+            _state.update { it.copy(isLoadingRadio = true) }
+            val candidates = runCatching { fetchRadioTracks(seed) }.getOrDefault(emptyList())
+            if (candidates.isNotEmpty()) {
+                _state.update { cur ->
+                    val existingIds = cur.queue.map { "${it.providerId}:${it.id}" }.toSet()
+                    val fresh = candidates.filter { "${it.providerId}:${it.id}" !in existingIds }.take(20)
+                    if (fresh.isEmpty()) cur.copy(isLoadingRadio = false)
+                    else cur.copy(queue = cur.queue + fresh, isLoadingRadio = false)
+                }
+            } else {
+                _state.update { it.copy(isLoadingRadio = false) }
             }
         }
     }
@@ -276,7 +323,15 @@ class PlayerController(
             s.queue.indices.filter { it != s.currentIndex }.random()
         } else {
             val candidate = s.currentIndex + 1
-            if (candidate < s.queue.size) candidate else if (s.repeatMode == RepeatMode.ALL) 0 else return
+            when {
+                candidate < s.queue.size -> candidate
+                s.repeatMode == RepeatMode.ALL -> 0
+                s.autoplayRadio && s.currentTrack != null -> {
+                    maybeFillRadioQueue(s.currentTrack, force = true)
+                    return
+                }
+                else -> return
+            }
         }
         playTrack(s.queue[nextIdx], s.queue, nextIdx)
     }
@@ -297,6 +352,19 @@ class PlayerController(
         if (s.repeatMode == RepeatMode.ONE && s.currentTrack != null) {
             seekTo(0L)
             exoPlayer?.play()
+        } else if (s.currentIndex + 1 >= s.queue.size && s.autoplayRadio && s.currentTrack != null) {
+            scope.launch {
+                val more = runCatching { fetchRadioTracks(s.currentTrack) }.getOrDefault(emptyList())
+                val existingIds = _state.value.queue.map { "${it.providerId}:${it.id}" }.toSet()
+                val fresh = more.filter { "${it.providerId}:${it.id}" !in existingIds }.take(20)
+                if (fresh.isNotEmpty()) {
+                    val merged = _state.value.queue + fresh
+                    val nextIdx = (_state.value.currentIndex + 1).coerceAtMost(merged.lastIndex)
+                    playTrack(merged[nextIdx], merged, nextIdx)
+                } else {
+                    skipNext()
+                }
+            }
         } else {
             skipNext()
         }

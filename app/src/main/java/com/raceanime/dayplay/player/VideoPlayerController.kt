@@ -65,6 +65,7 @@ data class VideoPlayerState(
     val pitch: Float = 1f,
     val error: String? = null,
     val isPlayerOpen: Boolean = false,
+    val isMinimized: Boolean = false,
 )
 
 /**
@@ -242,6 +243,7 @@ class VideoPlayerController(
                 currentVideo = item,
                 displayTitle = item.title,
                 isPlayerOpen = true,
+                isMinimized = false,
                 isBuffering = true,
                 error = null,
                 captionCues = emptyList(),
@@ -464,9 +466,22 @@ class VideoPlayerController(
     fun toggleLoop() = _state.update { it.copy(loopEnabled = !it.loopEnabled) }
     fun toggleAutoplay() = _state.update { it.copy(autoplayNext = !it.autoplayNext) }
 
+    fun minimizePlayer() {
+        // Keep exoPlayer playing smoothly inside the floating mini-player bar!
+        _state.update { it.copy(isPlayerOpen = false, isMinimized = true, isFullscreen = false) }
+    }
+
+    fun expandPlayer() {
+        if (_state.value.currentVideo != null) {
+            _state.update { it.copy(isPlayerOpen = true, isMinimized = false) }
+        }
+    }
+
     fun closePlayer() {
+        loadJob?.cancel()
         exoPlayer?.pause()
-        _state.update { it.copy(isPlayerOpen = false, isFullscreen = false) }
+        exoPlayer?.clearMediaItems()
+        _state.update { it.copy(isPlayerOpen = false, isMinimized = false, isFullscreen = false, currentVideo = null, isPlaying = false) }
     }
 
     /**
@@ -478,7 +493,7 @@ class VideoPlayerController(
         val fallbackUrl = audio?.url ?: _state.value.playbackInfo?.hlsManifestUrl
         val pos = exoPlayer?.currentPosition ?: 0L
         exoPlayer?.pause()
-        _state.update { it.copy(isPlayerOpen = false, isFullscreen = false) }
+        _state.update { it.copy(isPlayerOpen = false, isMinimized = false, isFullscreen = false) }
         val track = Track(
             id = v.id,
             providerId = "ytmusic",
@@ -499,9 +514,10 @@ class VideoPlayerController(
         progressJob = scope.launch {
             while (true) {
                 val p = exoPlayer
-                if (p != null && _state.value.isPlayerOpen) {
+                val st = _state.value
+                if (p != null && (st.isPlayerOpen || st.isMinimized)) {
                     val pos = p.currentPosition.coerceAtLeast(0L)
-                    val dur = p.duration.takeIf { it > 0 } ?: _state.value.durationMs
+                    val dur = p.duration.takeIf { it > 0 } ?: st.durationMs
                     _state.update { it.copy(positionMs = pos, durationMs = dur) }
                     if (p.isPlaying && store.getBool(DayPlayStore.KEY_SPONSORBLOCK, true)) {
                         _state.value.skipSegments.firstOrNull { pos in it.startMs until (it.endMs - 300L) }?.let { seg ->
