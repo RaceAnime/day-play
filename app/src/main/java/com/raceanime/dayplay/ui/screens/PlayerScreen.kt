@@ -120,7 +120,7 @@ fun PlayerScreen(
             lyricsActionError = null
             return@LaunchedEffect
         }
-        var cur = initial
+        var cur: com.raceanime.dayplay.core.model.LyricsResult = initial
         if (romanizeEnabled && !cur.isRomanized && app.lyricsTranslator.hasNonLatinScript(cur)) {
             translating = true
             lyricsActionError = null

@@ -829,19 +829,19 @@ class ExtensionRegistry(
     }
 
     suspend fun fetchLyrics(track: Track): LyricsResult? {
-        fun LyricsResult?.hasText(): Boolean = this != null && (synced.isNotEmpty() || plain.isNotBlank())
+        fun hasText(r: LyricsResult?): Boolean = r != null && (r.synced.isNotEmpty() || r.plain.isNotBlank())
         (getProvider(track.providerId) as? LyricsProvider)?.let { lp ->
             val res = runCatching {
                 kotlinx.coroutines.withTimeoutOrNull(4_000L) { lp.getLyrics(track) }
             }.getOrNull()
-            if (res.hasText()) return res
+            if (hasText(res)) return res
         }
         // Check installed lyrics extensions too (bounded timeout & skip empty results)
         _providers.value.filterIsInstance<LyricsProvider>().filter { it.id != track.providerId }.forEach { lp ->
             val res = runCatching {
                 kotlinx.coroutines.withTimeoutOrNull(4_000L) { lp.getLyrics(track) }
             }.getOrNull()
-            if (res.hasText()) return res
+            if (hasText(res)) return res
         }
         val sources = buildList {
             if (store.getBool(DayPlayStore.KEY_LYRICS_BETTER, true)) add(LyricsAggregator.Source.BETTERLYRICS)
